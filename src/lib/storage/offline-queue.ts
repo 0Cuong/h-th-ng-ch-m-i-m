@@ -1,4 +1,4 @@
-import { createIdempotencyKey } from '@/lib/utils/retry';
+import { computeBackoffDelay, createIdempotencyKey } from '@/lib/utils/retry';
 import type { PendingSubmission, SyncState } from '@/types/domain';
 
 export function computeBallotPayloadHash(params: {
@@ -57,21 +57,38 @@ export function createPendingSubmission(params: {
   };
 }
 
+export const MAX_AUTOMATIC_SYNC_RETRIES = 6;
+
 export function transitionSyncState(
   item: PendingSubmission,
   nextState: SyncState,
   errorMessage?: string,
+  retryable = false,
 ): PendingSubmission {
+  const now = Date.now();
+  const attempts =
+    nextState === 'FAILED' || nextState === 'CONFLICT'
+      ? item.attempts + 1
+      : item.attempts;
+  const nextAttemptAt =
+    nextState === 'FAILED' && retryable && attempts <= MAX_AUTOMATIC_SYNC_RETRIES
+      ? new Date(now + computeBackoffDelay(attempts - 1)).toISOString()
+      : undefined;
+
   return {
     ...item,
     syncState: nextState,
-    attempts:
-      nextState === 'FAILED' || nextState === 'CONFLICT'
-        ? item.attempts + 1
-        : item.attempts,
+    attempts,
+    nextAttemptAt,
     lastError: errorMessage,
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date(now).toISOString(),
   };
+}
+
+export function isAutomaticRetryDue(item: PendingSubmission, now = Date.now()): boolean {
+  if (item.syncState !== 'FAILED' || !item.nextAttemptAt) return false;
+  const retryAt = Date.parse(item.nextAttemptAt);
+  return Number.isFinite(retryAt) && retryAt <= now;
 }
 
 export function shouldRetainPendingItem(item: PendingSubmission): boolean {

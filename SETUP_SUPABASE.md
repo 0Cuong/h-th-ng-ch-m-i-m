@@ -12,7 +12,7 @@ Repository có `.env.production` chứa URL và Publishable key dùng để buil
 
 ## 2. Migrations hiện tại
 
-Nhánh hardening có **13 migrations**. Database mới phải áp dụng tuần tự từ 001 đến 013:
+Nhánh hardening có **14 migrations**. Database mới phải áp dụng tuần tự từ 001 đến 014:
 
 1. `202611300001_initial_schema.sql` — Schema nghiệp vụ, enum, constraints, indexes, profile provisioning và triggers.
 2. `202611300002_rpc_and_triggers.sql` — RPC chấm điểm, chuyển trạng thái phiên, hủy phiếu, import legacy và trigger rubric.
@@ -27,8 +27,9 @@ Nhánh hardening có **13 migrations**. Database mới phải áp dụng tuần 
 11. `202611300011_qualify_pgcrypto_digest.sql` — Gọi `extensions.digest` tường minh trong submit RPC, giữ nguyên search path chặt.
 12. `202611300012_authoritative_scoring_capability.sql` — Thêm RPC boolean phản ánh chính xác quyền gửi phiếu ở cấp session; UI không còn tự suy đoán quyền từ danh sách member một phần.
 13. `202611300013_realtime_session_members.sql` — Đưa thay đổi phân công thành viên phiên vào Realtime publication để cập nhật lại quyền chấm khi membership thay đổi.
+14. `202611300014_private_authorization_helpers.sql` — Chuyển các helper `SECURITY DEFINER` khỏi schema API `public` sang schema `private`, giữ tên wrapper `SECURITY INVOKER` cho policy và client compatibility; schema `private` không được expose qua PostgREST.
 
-**Không sửa hoặc chạy lặp thủ công các migration đã được ghi nhận trong `supabase_migrations.schema_migrations`.** Khi project đã có migrations 001–007, chỉ áp dụng 008–011 còn thiếu bằng Supabase CLI và kiểm tra migration history trước/sau.
+**Không sửa hoặc chạy lặp thủ công các migration đã được ghi nhận trong `supabase_migrations.schema_migrations`.** Khi project đã có migrations 001–007, đối chiếu migration history và chỉ áp dụng các migration 008–014 còn thiếu bằng Supabase CLI. Không chạy lại migrations đã ghi nhận.
 
 ### Luồng an toàn đề xuất
 

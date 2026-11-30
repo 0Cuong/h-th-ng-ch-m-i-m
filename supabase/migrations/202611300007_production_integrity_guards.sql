@@ -281,28 +281,33 @@ stable
 security definer
 set search_path = public, pg_temp
 as $$
-  select public.is_active_user()
-    and (
-      p_target_user_id = auth.uid()
-      or public.is_super_admin()
-      or exists (
-        select 1
-        from public.class_members cm
-        where cm.user_id = p_target_user_id
-          and public.can_manage_class(cm.class_id)
-      )
-      or exists (
-        select 1
-        from public.scoring_sessions s
-        join public.session_members sm on sm.session_id = s.id
-        where sm.user_id = p_target_user_id
-          and public.can_manage_class(s.class_id)
-      )
-      or exists (
-        select 1
-        from public.classes c
-        where c.owner_id = p_target_user_id
-          and public.can_manage_class(c.id)
+  select
+    -- A disabled account may read only its own profile so the client can
+    -- distinguish DISABLED_ACCOUNT from a missing profile and sign out safely.
+    p_target_user_id = auth.uid()
+    or (
+      public.is_active_user()
+      and (
+        public.is_super_admin()
+        or exists (
+          select 1
+          from public.class_members cm
+          where cm.user_id = p_target_user_id
+            and public.can_manage_class(cm.class_id)
+        )
+        or exists (
+          select 1
+          from public.scoring_sessions s
+          join public.session_members sm on sm.session_id = s.id
+          where sm.user_id = p_target_user_id
+            and public.can_manage_class(s.class_id)
+        )
+        or exists (
+          select 1
+          from public.classes c
+          where c.owner_id = p_target_user_id
+            and public.can_manage_class(c.id)
+        )
       )
     );
 $$;

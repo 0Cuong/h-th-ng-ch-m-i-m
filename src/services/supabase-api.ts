@@ -102,6 +102,22 @@ export const supabaseApi = {
     return data as Profile;
   },
 
+  async findActiveProfileByEmail(classId: string, email: string): Promise<Pick<
+    Profile,
+    'id' | 'full_name' | 'email' | 'system_role' | 'is_active'
+  > | null> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('find_active_profile_by_email', {
+      p_class_id: classId,
+      p_email: email,
+    });
+    if (error) throw logStructuredError('findActiveProfileByEmail', error);
+    const rows = (data ?? []) as Array<
+      Pick<Profile, 'id' | 'full_name' | 'email' | 'system_role' | 'is_active'>
+    >;
+    return rows[0] ?? null;
+  },
+
   async listAllProfiles(signal?: AbortSignal): Promise<Profile[]> {
     const client = requireSupabaseClient();
     return withRetry(

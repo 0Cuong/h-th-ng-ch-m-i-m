@@ -23,12 +23,12 @@ import {
   SkeletonBlock,
 } from '@/components/ui/Primitives';
 import { LEGACY_DEFAULT_GROUPS } from '@/constants/legacy-seed';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { logStructuredError } from '@/lib/utils/errors';
 import { createIdempotencyKey } from '@/lib/utils/retry';
 import { classSchema, groupSchema } from '@/schemas/validation';
 import { ROLE_LABELS, supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 import type { ClassMemberRole, GroupEntity } from '@/types/domain';
 
 type ClassFormValues = z.infer<typeof classSchema>;

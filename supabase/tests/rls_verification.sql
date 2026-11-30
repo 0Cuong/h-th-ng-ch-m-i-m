@@ -131,6 +131,7 @@ declare
   v_group_b1 uuid := gen_random_uuid();
   v_created_class uuid;
   v_sess_a uuid;
+  v_sess_b uuid;
   v_bad_sess uuid;
   v_visible integer;
   v_history_count integer;
@@ -195,6 +196,13 @@ begin
   select id into v_crit_1 from public.rubric_criteria where session_id = v_sess_a and code = 'TC1';
   select id into v_crit_2 from public.rubric_criteria where session_id = v_sess_a and code = 'TC2';
 
+  -- Create a second-class session as the database owner for cross-class attachment tests.
+  perform set_config('role', 'postgres', true);
+  perform set_config('request.jwt.claim.sub', '', true);
+  insert into public.scoring_sessions (class_id, title, status, created_by)
+  values (v_class_b, 'Phiên kiểm thử B', 'DRAFT', v_teacher_b)
+  returning id into v_sess_b;
+
   -- A group from Class B must not be attachable to a Class A session.
   perform set_config('role', 'postgres', true);
   v_blocked := false;
@@ -224,6 +232,79 @@ begin
   if not v_blocked then
     raise exception 'INTEGRITY FAILURE: a Class B group was used as a Class A ballot target!';
   end if;
+
+  -- Valid metadata path for a group and session in Class A remains accepted.
+  insert into public.attachments (
+    class_id, session_id, group_id, uploader_id, storage_bucket,
+    storage_path, file_name, mime_type, file_size
+  )
+  values (
+    v_class_a, v_sess_a, v_group_a1, v_teacher_a, 'project-assets',
+    v_class_a::text || '/' || v_group_a1::text || '/valid.txt',
+    'valid.txt', 'text/plain', 1
+  );
+
+  -- Cross-class group reference must fail even when all three foreign keys exist.
+  v_blocked := false;
+  begin
+    insert into public.attachments (
+      class_id, session_id, group_id, uploader_id, storage_bucket,
+      storage_path, file_name, mime_type, file_size
+    )
+    values (
+      v_class_a, v_sess_a, v_group_b1, v_teacher_a, 'project-assets',
+      v_class_a::text || '/' || v_group_b1::text || '/bad-group.txt',
+      'bad-group.txt', 'text/plain', 1
+    );
+  exception when check_violation then
+    if position('ATTACHMENT_SCOPE_VIOLATION' in sqlerrm) = 0 then raise; end if;
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'INTEGRITY FAILURE: attachment accepted a group from another class!';
+  end if;
+
+  -- Session and class must also match.
+  v_blocked := false;
+  begin
+    insert into public.attachments (
+      class_id, session_id, group_id, uploader_id, storage_bucket,
+      storage_path, file_name, mime_type, file_size
+    )
+    values (
+      v_class_a, v_sess_b, v_group_a1, v_teacher_a, 'project-assets',
+      v_class_a::text || '/' || v_group_a1::text || '/bad-session.txt',
+      'bad-session.txt', 'text/plain', 1
+    );
+  exception when check_violation then
+    if position('ATTACHMENT_SCOPE_VIOLATION' in sqlerrm) = 0 then raise; end if;
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'INTEGRITY FAILURE: attachment accepted a session from another class!';
+  end if;
+
+  -- Storage path must be rooted in the same class and group recorded in metadata.
+  v_blocked := false;
+  begin
+    insert into public.attachments (
+      class_id, session_id, group_id, uploader_id, storage_bucket,
+      storage_path, file_name, mime_type, file_size
+    )
+    values (
+      v_class_a, v_sess_a, v_group_a1, v_teacher_a, 'project-assets',
+      v_class_b::text || '/' || v_group_a1::text || '/bad-path.txt',
+      'bad-path.txt', 'text/plain', 1
+    );
+  exception when check_violation then
+    if position('ATTACHMENT_PATH_SCOPE_VIOLATION' in sqlerrm) = 0 then raise; end if;
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'INTEGRITY FAILURE: attachment accepted a cross-class Storage path!';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', v_teacher_a::text, true);
   perform set_config('role', 'authenticated', true);
 
   -- Test 0: authenticated users cannot insert a session that is already OPEN.

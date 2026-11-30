@@ -7,10 +7,11 @@
 
 ## Changes made
 
-- Added migration 0007 for DRAFT-only session inserts, 100-point rubric gates, persistent ballot idempotency key history, advisory locking, consistent session/ballot lock order, safe Storage UUID parsing, class-scoped profile visibility and management, class reassignment protection.
+- Added migration 0007 for DRAFT-only session inserts, 100-point rubric gates, persistent idempotency key history, immutable ballot revision snapshots, same-key and same-evaluator/group advisory locking, consistent session/ballot lock order, target-group row locking, safe Storage UUID parsing, class-scoped profile visibility and management, class reassignment protection, and disabled-user self-profile read.
 - Hardened Auth against stale profile/role leakage during account switching and disabled-user signout events.
 - Added immediate recovery of persisted SYNCING items after an exclusive queue lease is acquired, preserving the original idempotency key.
 - Replaced the non-atomic localStorage fallback with an IndexedDB readwrite-transaction lease (schema version 2), with periodic renewal and fail-closed behavior; added tab-visibility recovery.
+- Added bounded exponential retry (up to six automatic attempts) for transient offline queue failures; permanent failures/conflicts remain manual-recovery items.
 - Added unit coverage for stale offline queue recovery.
 - Prevented local IndexedDB draft cleanup failures from being misreported as failed server submissions.
 - Added clearer errors for draft restore/autosave and resilient System Status health checks.

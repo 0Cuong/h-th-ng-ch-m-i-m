@@ -58,6 +58,8 @@ do $$
 begin
   if has_function_privilege('anon', 'public.submit_ballot_tx(uuid, uuid, jsonb, text, text)', 'EXECUTE')
      or has_function_privilege('anon', 'public.submit_ballot_tx(uuid, uuid, jsonb, text, text, uuid)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.can_submit_session_ballot(uuid)', 'EXECUTE')
+     or not has_function_privilege('authenticated', 'public.can_submit_session_ballot(uuid)', 'EXECUTE')
      or has_function_privilege('authenticated', 'public.submit_ballot_tx(uuid, uuid, jsonb, text, text)', 'EXECUTE')
      or not has_function_privilege('authenticated', 'public.submit_ballot_tx(uuid, uuid, jsonb, text, text, uuid)', 'EXECUTE')
      or has_function_privilege('anon', 'public.transition_session_status(uuid, public.session_status, text)', 'EXECUTE')
@@ -226,6 +228,28 @@ begin
   values
     (v_sess_a, v_judge_g1, 'JUDGE', v_group_a1, true),
     (v_sess_a, v_member_g1, 'GROUP_MEMBER', v_group_a2, true);
+
+  -- Authoritative session capability must mirror the exact backend eligibility rules.
+  if not public.can_submit_session_ballot(v_sess_a) then
+    raise exception 'PERMISSION FAILURE: assigned active Judge was not recognized as eligible.';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', v_member_g1::text, true);
+  if public.can_submit_session_ballot(v_sess_a) then
+    raise exception 'PERMISSION FAILURE: GROUP_MEMBER was recognized as an eligible evaluator.';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', v_teacher_b::text, true);
+  if public.can_submit_session_ballot(v_sess_a) then
+    raise exception 'PERMISSION FAILURE: Teacher from another class was recognized as an eligible evaluator.';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', v_disabled::text, true);
+  if public.can_submit_session_ballot(v_sess_a) then
+    raise exception 'PERMISSION FAILURE: Disabled account was recognized as an eligible evaluator.';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', v_judge_g1::text, true);
 
   -- Test A0: a queue item owned by Teacher A must not be submitted after the
   -- browser has switched to Judge G1, even if the current caller is otherwise valid.

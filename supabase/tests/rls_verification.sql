@@ -54,7 +54,7 @@ begin
 end $$;
 
 -- 3b. Verify RLS auth.uid() lookups use InitPlan-friendly scalar subqueries.
-do $
+do $$
 declare
   v_policy record;
   v_expression text;
@@ -89,7 +89,7 @@ begin
     end if;
   end loop;
   raise notice 'PASS 3b: all eight targeted policies use InitPlan-friendly auth.uid() subqueries.';
-end $;
+end $$;
 
 -- 4. Verify anon does NOT hold EXECUTE privilege on critical RPCs or trigger functions
 do $$

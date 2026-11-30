@@ -4,7 +4,7 @@ import { APP_CONFIG } from '@/app/app-config';
 import { AppErrorBoundary } from '@/app/error-boundary';
 import { AppShell } from '@/components/layout/AppShell';
 import { InlineAlert, SkeletonBlock } from '@/components/ui/Primitives';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { hasSystemCapability, type AppCapability } from '@/lib/auth/capabilities';
 import type { SystemRole } from '@/types/domain';
 

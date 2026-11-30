@@ -13,11 +13,11 @@ import {
 } from 'lucide-react';
 import { APP_CONFIG } from '@/app/app-config';
 import { InlineAlert, PageHeader, SkeletonBlock, StatTile } from '@/components/ui/Primitives';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { computeWeightedGroupStats, getRubricMaxTotal, sortStatsByRank } from '@/lib/analytics/scoring';
 import { useAnimatedCounter, useStaggerReveal } from '@/lib/gsap/motion';
 import { supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 import type { SessionStatus } from '@/types/domain';
 
 const ScoreComparisonChart = lazy(() => import('@/components/charts/ScoreComparisonChart'));

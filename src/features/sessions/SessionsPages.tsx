@@ -606,8 +606,13 @@ export const SessionDetailsPage: React.FC = () => {
     if (!trimmed) return;
     setLookingUpEmail(true);
     setFoundProfileLabel(null);
+    const classId = bundleQuery.data?.session.class_id;
+    if (!classId) {
+      pushToast('error', 'Không xác định được lớp của phiên chấm để tra cứu thành viên.');
+      return;
+    }
     try {
-      const found = await supabaseApi.findActiveProfileByEmail(trimmed);
+      const found = await supabaseApi.findActiveProfileByEmail(classId, trimmed);
       if (!found) {
         pushToast('warning', `Không tìm thấy tài khoản đang hoạt động với email ${trimmed}.`);
       } else {

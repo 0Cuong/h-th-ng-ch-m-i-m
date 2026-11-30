@@ -403,7 +403,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } finally {
       syncInFlightRef.current = false;
     }
-  }, [authStatus, currentUserId, force, isOnline, markSyncedNow, pendingSubmissions.length]);
+  }, [authStatus, currentUserId, isOnline, markSyncedNow, pendingSubmissions.length]);
 
   // Automatic queue recovery on reconnect / authentication / tab focus
   useEffect(() => {

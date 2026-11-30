@@ -95,7 +95,7 @@ export const CloudScoringPage: React.FC = () => {
       },
     });
     return unsub;
-  }, [activeClassId, activeSessionId, isCloudReady, queryClient, setRealtimeState]);
+  }, [activeClassId, activeSessionId, isCloudReady, profile?.id, queryClient, setRealtimeState]);
 
   const [targetGroupId, setTargetGroupId] = useState<string>('');
   const [scores, setScores] = useState<Record<string, number>>({});

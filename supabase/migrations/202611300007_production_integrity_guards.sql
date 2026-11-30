@@ -880,4 +880,72 @@ grant execute on function public.submit_ballot_tx(uuid, uuid, jsonb, text, text)
 revoke all on function public.delete_ballot_tx(uuid, text) from public, anon;
 grant execute on function public.delete_ballot_tx(uuid, text) to authenticated;
 
+
+-- ============================================================================
+-- 9. ATOMIC CLASS CREATION (CLASS + OWNER MEMBERSHIP)
+-- ============================================================================
+create or replace function public.create_class_tx(
+  p_name text,
+  p_description text default '',
+  p_school_year text default '2025-2026'
+)
+returns public.classes
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_uid uuid := auth.uid();
+  v_profile public.profiles;
+  v_class public.classes;
+begin
+  if v_uid is null then
+    raise exception 'AUTH_ERROR: Yêu cầu đăng nhập để tạo lớp học.';
+  end if;
+
+  select * into v_profile
+  from public.profiles
+  where id = v_uid;
+
+  if not found or not v_profile.is_active then
+    raise exception 'AUTH_ERROR: Tài khoản không tồn tại hoặc đã bị vô hiệu hóa.';
+  end if;
+
+  if v_profile.system_role not in ('SUPER_ADMIN', 'ADMIN', 'TEACHER') then
+    raise exception 'PERMISSION_ERROR: Chỉ Super Admin, Admin hoặc Teacher mới được tạo lớp học.';
+  end if;
+
+  if char_length(trim(coalesce(p_name, ''))) not between 2 and 120 then
+    raise exception 'VALIDATION_ERROR: Tên lớp phải có từ 2 đến 120 ký tự.';
+  end if;
+
+  insert into public.classes (name, description, school_year, owner_id)
+  values (
+    trim(p_name),
+    coalesce(trim(p_description), ''),
+    coalesce(nullif(trim(p_school_year), ''), '2025-2026'),
+    v_uid
+  )
+  returning * into v_class;
+
+  insert into public.class_members (class_id, user_id, member_role)
+  values (v_class.id, v_uid, 'TEACHER')
+  on conflict (class_id, user_id) do update
+    set member_role = excluded.member_role;
+
+  insert into public.audit_logs (
+    actor_id, action, entity_type, entity_id, class_id, metadata
+  )
+  values (
+    v_uid, 'CLASS_CREATED', 'classes', v_class.id::text, v_class.id,
+    jsonb_build_object('name', v_class.name, 'school_year', v_class.school_year)
+  );
+
+  return v_class;
+end;
+$;
+
+revoke all on function public.create_class_tx(text, text, text) from public, anon;
+grant execute on function public.create_class_tx(text, text, text) to authenticated;
+
 commit;

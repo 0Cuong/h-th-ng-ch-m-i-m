@@ -9,7 +9,7 @@ import type {
   ScoringSession,
 } from '@/types/domain';
 
-const FORMULA_INJECTION_RE = /^[=+\-@\t\r]/;
+const FORMULA_INJECTION_RE = /^[\\s\\uFEFF]*[=+\\-@]/;
 
 /**
  * Protects against CSV formula injection (Excel/Sheets DDE/formula execution)

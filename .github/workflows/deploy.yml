@@ -94,7 +94,7 @@ jobs:
           psql "$DB_URL" --set ON_ERROR_STOP=1 --file supabase/seed.sql
           psql "$DB_URL" --set ON_ERROR_STOP=1 --file supabase/seed.sql
           psql "$DB_URL" --set ON_ERROR_STOP=1 <<'SQL'
-          do $
+          do $seed_assert$
           begin
             if (select count(*) from public.classes where id = '11111111-1111-4111-8111-111111111217') <> 1 then
               raise exception 'SEED FAILURE: expected exactly one demo class.';
@@ -118,7 +118,7 @@ jobs:
               raise exception 'SEED FAILURE: expected exactly four shared comment templates.';
             end if;
             raise notice 'PASS: seed.sql can run twice without duplicate class, group, session, rubric, settings, member, or shared templates.';
-          end $;
+          end $seed_assert$;
           SQL
 
       - name: Run adversarial RLS and integrity regression suite

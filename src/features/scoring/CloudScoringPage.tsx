@@ -318,6 +318,8 @@ export const CloudScoringPage: React.FC = () => {
     if (submitting || !currentGroup || !effectiveTargetGroupId || !canSubmit) return;
     setServerError(null);
     setSubmitting(true);
+    // Invalidate any debounced autosave already in flight before persisting this submit key.
+    draftSaveSequenceRef.current += 1;
 
     const payloadHash = computeBallotPayloadHash({
       sessionId: bundle.session.id,

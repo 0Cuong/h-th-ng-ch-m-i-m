@@ -496,7 +496,7 @@ export const ClassDetailsPage: React.FC = () => {
                 onClick={async () => {
                   setLookingUpEmail(true);
                   try {
-                    const found = await supabaseApi.findActiveProfileByEmail(id, memberEmailQuery.trim());
+                    const found = await supabaseApi.findActiveProfileByEmail(id!, memberEmailQuery.trim());
                     if (!found) {
                       pushToast('warning', 'Không tìm thấy tài khoản đang hoạt động với email này.');
                     } else {

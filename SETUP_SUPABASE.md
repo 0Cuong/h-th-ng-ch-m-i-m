@@ -1,94 +1,127 @@
 # Hướng dẫn thiết lập Supabase Cloud
 
-Tài liệu này áp dụng cho nhánh hardening hiện tại của **0CUONG SCORING SYSTEM**.
+Tài liệu này áp dụng cho **0CUONG SCORING SYSTEM** và project Supabase Cloud đã liên kết cho trường THPT Lương Văn Cang.
 
-## 1. Tạo dự án Supabase
+## 1. Project Supabase đang liên kết
 
-1. Đăng nhập [Supabase Dashboard](https://supabase.com/dashboard) và tạo project.
-2. Lưu Project URL và **Publishable key** tại Project Settings → API.
-3. Tuyệt đối không đưa Secret key, `service_role` key hoặc database password vào frontend, Git, `VITE_*` hay file `.env.production`.
+| Thuộc tính | Giá trị |
+|---|---|
+| Project name | `he thong cham diem luong van can` |
+| Project Ref | `uiygresfbjlrytrhkcgi` |
+| Region | Singapore (`ap-southeast-1`) |
+| Project URL | `https://uiygresfbjlrytrhkcgi.supabase.co` |
+| Trạng thái lúc xác minh | `ACTIVE_HEALTHY` |
+| Migration đã áp dụng | 001–016 |
 
-Repository có `.env.production` chứa URL và Publishable key dùng để build static frontend. Publishable key được thiết kế để công khai trong trình duyệt; nó **không thay thế RLS**. Mọi bảng và RPC vẫn phải giới hạn quyền ở PostgreSQL. Không đưa bất kỳ secret nào vào file này.
+Project Ref và URL được dùng để cấu hình frontend và CLI. **Không commit access token, database password, Secret key hoặc `service_role` key.**
 
-## 2. Migrations hiện tại
+## 2. Frontend đã được cấu hình
 
-Nhánh hardening có **15 migrations**. Database mới phải áp dụng tuần tự từ 001 đến 015:
+Nhánh `hardening/production-readiness` có file `.env.production` với:
 
-1. `202611300001_initial_schema.sql` — Schema nghiệp vụ, enum, constraints, indexes, profile provisioning và triggers.
-2. `202611300002_rpc_and_triggers.sql` — RPC chấm điểm, chuyển trạng thái phiên, hủy phiếu, import legacy và trigger rubric.
-3. `202611300003_rls_policies.sql` — RLS theo user/lớp/phiên và Realtime publication.
-4. `202611300004_storage.sql` — Private bucket `project-assets` và Storage policies.
-5. `202611300005_production_hardening_enum.sql` — Enum trạng thái `VOIDED`; cần commit riêng trước migration 006.
-6. `202611300006_production_hardening.sql` — Hardening RPC, state machine, quyền profile, settings, import, Storage và EXECUTE grants.
-7. `202611300007_production_integrity_guards.sql` — Phiên DRAFT-only, gate rubric 100 điểm, lịch sử idempotency/revision, concurrency locks và integrity guards.
-8. `202611300008_rls_recursion_fix.sql` — Tách membership predicate khỏi quyền quản lý session để tránh gọi ngược RLS của `scoring_sessions`.
-9. `202611300009_ballot_expected_evaluator.sql` — RPC submit yêu cầu expected evaluator ID phải khớp `auth.uid()`, ngăn queue của tài khoản này chạy bằng tài khoản khác.
-10. `202611300010_rls_policy_recursion_guards.sql` — Helper đọc phạm vi session/publication có `SECURITY DEFINER`, search path cố định và `row_security = off`; thay các policy truy vấn chéo gây đệ quy.
-11. `202611300011_qualify_pgcrypto_digest.sql` — Gọi `extensions.digest` tường minh trong submit RPC, giữ nguyên search path chặt.
-12. `202611300012_authoritative_scoring_capability.sql` — Thêm RPC boolean phản ánh chính xác quyền gửi phiếu ở cấp session; UI không còn tự suy đoán quyền từ danh sách member một phần.
-13. `202611300013_realtime_session_members.sql` — Đưa thay đổi phân công thành viên phiên vào Realtime publication để cập nhật lại quyền chấm khi membership thay đổi.
-14. `202611300014_private_authorization_helpers.sql` — Chuyển các helper `SECURITY DEFINER` khỏi schema API `public` sang schema `private`, giữ tên wrapper `SECURITY INVOKER` cho policy và client compatibility; schema `private` không được expose qua PostgREST.
-15. `202611300015_attachment_scope_guard.sql` — Trigger kiểm tra `class_id`, `session_id`, `group_id` của attachment thuộc cùng một lớp và Storage path bắt đầu bằng đúng class/group folder.
+- `VITE_SUPABASE_URL`: URL project bên trên.
+- `VITE_SUPABASE_PUBLISHABLE_KEY`: Publishable key của đúng project.
+- Base path được đặt theo target build trong GitHub Actions.
 
-**Không sửa hoặc chạy lặp thủ công các migration đã được ghi nhận trong `supabase_migrations.schema_migrations`.** Khi project đã có migrations 001–007, đối chiếu migration history và chỉ áp dụng các migration 008–015 còn thiếu bằng Supabase CLI. Không chạy lại migrations đã ghi nhận.
+Publishable key được thiết kế để xuất hiện trong trình duyệt. Nó không phải quyền quản trị và không thay thế Row Level Security (RLS). Không đưa Secret key, `service_role` key, database password hoặc Supabase access token vào `VITE_*`, `.env.production`, Git hay bundle frontend.
 
-### Luồng an toàn đề xuất
+**Trạng thái:** cấu hình frontend trên nhánh hardening đã trỏ đến project này. `main` chưa nhận thay đổi vì PR #1 vẫn là draft; website production chưa được xác nhận deploy.
 
-1. Tạo một Supabase test project riêng; không dùng production để thử migration.
-2. Backup database trước mỗi đợt schema change.
-3. Liên kết CLI với test project và chạy `supabase db push --remote --yes` sau khi đối chiếu migration history và xác nhận đúng Project Ref. CLI v3 mặc định thao tác database local nếu không có `--remote`.
-4. Chạy kiểm thử RLS/integrity và kiểm tra các vai trò Super Admin, Admin, Teacher, Judge, Group Member, Viewer, Disabled.
-5. Chỉ sau khi test project sạch và project có dữ liệu đều đạt mới lên kế hoạch áp dụng production.
+## 3. Migration history hiện tại
 
-CI hiện dựng Supabase local sạch, áp dụng migrations và chạy `supabase/tests/rls_verification.sql` bằng `psql` trong một transaction có `ON_ERROR_STOP=1`. Workflow cũng kiểm tra seed hai lần, số lượng dữ liệu mẫu và cross-class attachment integrity; luôn đối chiếu run mới nhất trên PR trước khi rollout. Điều này là bằng chứng cho database local dùng trong CI, không chứng minh migration đã được áp dụng vào Supabase project thật của bạn.
+Tất cả 16 migration dưới đây đã được áp dụng vào project Supabase thật và được đối chiếu bằng `supabase_migrations.schema_migrations`. Tên file trong Git đã được đồng bộ theo version cloud để tránh CLI hiểu nhầm migration đã chạy là pending.
 
-## 3. Khởi tạo Super Admin đầu tiên
+| # | File migration | Nội dung |
+|---:|---|---|
+| 001 | `202611300001_initial_schema.sql` | Schema nghiệp vụ, enum, constraints, indexes, profile provisioning và triggers |
+| 002 | `202611300002_rpc_and_triggers.sql` | RPC chấm điểm, chuyển trạng thái phiên, hủy phiếu, import legacy và trigger rubric |
+| 003 | `202611300003_rls_policies.sql` | RLS theo user/lớp/phiên và Realtime publication |
+| 004 | `202611300004_storage.sql` | Private bucket `project-assets` và Storage policies |
+| 005 | `202611300005_production_hardening_enum.sql` | Enum trạng thái `VOIDED` |
+| 006 | `202611300006_production_hardening.sql` | Hardening RPC, state machine, profile, settings, import, Storage và EXECUTE grants |
+| 007 | `20261130163429_production_integrity_guards.sql` | Phiên DRAFT-only, rubric 100 điểm, idempotency/revision history, khóa đồng thời và integrity guards |
+| 008 | `20261130163839_rls_recursion_fix.sql` | Tách membership predicate khỏi quyền quản lý session để tránh RLS recursion |
+| 009 | `20261130164007_ballot_expected_evaluator.sql` | Submit RPC bắt buộc expected evaluator phải khớp `auth.uid()` |
+| 010 | `20261130164012_rls_policy_recursion_guards.sql` | Helper kiểm tra visibility/publication với search path và row-security cố định |
+| 011 | `20261130164019_qualify_pgcrypto_digest.sql` | Gọi `extensions.digest` tường minh trong submit RPC |
+| 012 | `20261130164026_authoritative_scoring_capability.sql` | RPC server-side quyết định quyền gửi phiếu |
+| 013 | `20261130164032_realtime_session_members.sql` | Realtime theo dõi thay đổi phân công thành viên phiên |
+| 014 | `20261130164038_private_authorization_helpers.sql` | Chuyển helper SECURITY DEFINER sang schema `private`; wrapper public là SECURITY INVOKER |
+| 015 | `20261130164045_attachment_scope_guard.sql` | Kiểm tra class/session/group và Storage path của attachment |
+| 016 | `20261130164052_disabled_account_destructive_guards.sql` | Chặn xóa lớp/tệp và thao tác Storage phá hủy từ tài khoản disabled |
 
-1. Đăng ký một tài khoản qua giao diện `/register` (hoặc tạo user trong Authentication → Users).
-2. Mở `supabase/bootstrap_super_admin.sql`, thay email mục tiêu và chạy một lần bằng tài khoản database có quyền quản trị.
-3. Đăng nhập lại và kiểm tra hồ sơ Super Admin đang hoạt động.
+### Quy tắc quan trọng khi triển khai tiếp
 
-Không cấp vai trò Super Admin bằng metadata gửi từ client.
+- **Không chạy lại thủ công** migrations 001–016 trên project này.
+- Không đổi tên hoặc chỉnh nội dung một migration đã ghi nhận ở cloud.
+- Mỗi thay đổi schema mới phải là migration số tiếp theo, được test trên Supabase local và project thử nghiệm trước khi lên production.
+- Trước khi push, luôn đối chiếu `supabase migration list` với migration history của project và xác nhận đúng Project Ref `uiygresfbjlrytrhkcgi`.
+- Không reset production database để “sửa migration”. Dùng migration forward-only có kiểm tra và backup.
 
-## 4. Nạp dữ liệu mẫu (tùy chọn)
+## 4. Bằng chứng xác minh hiện tại
 
-Sau khi đã có ít nhất một profile hoạt động, chạy `supabase/seed.sql`. Seed tạo lớp mẫu 12A17, 5 nhóm STEAM, phiên mẫu và rubric 100 điểm.
+Cloud database đã được truy vấn sau khi áp dụng migration 016:
 
-Seed đã được thiết kế theo hướng idempotent. Workflow CI đang bổ sung kiểm tra chạy seed hai lần và xác minh số lượng class/group/session/rubric/settings/member/template không tăng trùng; không coi việc seed chạy một lần là đủ.
+- Có đủ hai bảng nội bộ `ballot_idempotency_keys` và `ballot_revision_history`.
+- RLS đang bật trên tất cả 16 bảng public.
+- `submit_ballot_tx` public 5 tham số không còn được authenticated gọi trực tiếp; wrapper 6 tham số có expected evaluator được cấp quyền.
+- Hai bảng lịch sử không thể SELECT trực tiếp bởi role authenticated.
+- Helper authorization tồn tại trong schema `private`, wrapper tương ứng ở schema `public`.
+- Chưa có user hoặc dữ liệu nghiệp vụ: `auth.users = 0`, `profiles = 0`, `classes = 0`, `scoring_sessions = 0`, `ballots = 0`.
 
-Không chạy seed mẫu vào database production chứa lớp hoặc phiên có cùng ID nếu chưa kiểm tra dữ liệu hiện có.
+CI GitHub Actions cũng đã dựng Supabase local sạch, áp dụng 001–016, chạy seed hai lượt, RLS/integrity regression và concurrency regression. CI local là bằng chứng kiểm thử migration; nó không thay thế việc thử signup/login trên website thật.
 
-## 5. Cấu hình frontend
+## 5. Khởi tạo Super Admin đầu tiên
 
-Frontend dùng các biến:
+Project cloud hiện chưa có tài khoản. Quy trình an toàn:
 
-```env
-VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
-VITE_BASE_PATH=/
-```
+1. Deploy frontend đã cấu hình Supabase.
+2. Đăng ký tài khoản đầu tiên tại `/register`.
+3. Xác minh user xuất hiện trong **Supabase Dashboard → Authentication → Users** và profile được tạo với trạng thái active, vai trò mặc định.
+4. Mở `supabase/bootstrap_super_admin.sql`, thay email bằng email chính xác của tài khoản vừa đăng ký và chạy một lần bằng tài khoản database có quyền quản trị.
+5. Đăng xuất/đăng nhập lại và xác minh tài khoản có `SUPER_ADMIN`.
 
-- Cloudflare Pages: base path `/`.
-- GitHub Pages: base path `/h-th-ng-ch-m-i-m/` (workflow đặt khi build).
-- Không dùng `service_role` hoặc database password trong frontend.
-- Nếu Supabase chưa cấu hình, chỉ dùng Sandbox cục bộ; không coi Sandbox là dữ liệu Cloud.
+Không cấp Super Admin bằng user metadata gửi từ client. Không tự chọn một email bất kỳ làm Super Admin.
 
-Sau khi deploy, mở **Trạng thái hệ thống** (`#/status`) và kiểm tra kết nối Cloud, Auth, Realtime, IndexedDB và queue.
+## 6. Nạp dữ liệu mẫu (tùy chọn)
 
-## 6. Triển khai
+Sau khi đã có ít nhất một profile active và Super Admin:
+
+- `supabase/seed.sql` tạo lớp mẫu 12A17, 5 nhóm STEAM, phiên mẫu và rubric 100 điểm.
+- Seed idempotent và CI kiểm tra chạy hai lượt trên database local.
+- Project Cloud hiện chưa chạy seed; không chạy tự động để tránh tạo dữ liệu demo ngoài ý muốn.
+- Không seed nếu người dùng muốn tạo lớp thật từ giao diện hoặc đã có lớp trùng ID.
+
+## 7. Cấu hình hosting và Auth redirect
 
 ### GitHub Pages
 
-Trong repository Settings → Pages, chọn **GitHub Actions** làm Build and deployment source. Workflow chỉ deploy khi push vào `main`; pull request chỉ chạy kiểm thử. Nếu gặp HTTP 404 ở bước deploy, hãy bật Pages và kiểm tra quyền Pages của repository.
+- Repository Settings → Pages → chọn **GitHub Actions**.
+- Workflow build base path `/h-th-ng-ch-m-i-m/`.
+- Workflow chỉ deploy khi push lên `main`; pull request chỉ chạy kiểm thử.
+- Baseline từng trả HTTP 404 do Pages chưa bật/cấu hình. Cần xác minh một deployment URL thành công trước khi dùng chính thức.
 
 ### Cloudflare Pages
 
-Kết nối repository trong Cloudflare Pages, đặt build command `npm run build`, output directory `dist`, Node.js 22 và base path `/`. Thiết lập URL và Publishable key bằng environment variables của Pages nếu không dùng cấu hình production env đã được kiểm duyệt trong repository. Xác minh URL deployment thật, không chỉ dựa trên build CI.
+- Build command: `npm run build`
+- Output directory: `dist`
+- Node.js: 22
+- Base path: `/`
+- URL và Publishable key có thể lấy từ cấu hình production đã được kiểm tra; không thêm secret vào frontend.
 
-## 7. Backup, rollback và vận hành
+Sau khi có domain cuối cùng, cấu hình **Supabase Authentication → URL Configuration**:
+- Site URL là domain production thực tế.
+- Redirect URLs bao gồm domain production và các callback path cần thiết của ứng dụng.
+- Không đặt wildcard quá rộng nếu không cần.
+
+### Kiểm thử kết nối
+
+Sau khi deploy, mở **Trạng thái hệ thống** (`#/status`) và kiểm tra Cloud/PostgreSQL, Auth, Realtime, IndexedDB và queue. Thử đăng ký/đăng nhập bằng tài khoản test trước khi mời người dùng thật.
+
+## 8. Backup và vận hành
 
 - Backup Supabase trước migration có thay đổi schema hoặc dữ liệu.
-- Thử restore backup vào project thử nghiệm; không chỉ xác nhận có file backup.
-- Giữ migration history, audit logs và ballot revision history.
-- Không xóa audit/revision history để giải phóng dung lượng nếu chưa có retention policy được phê duyệt.
-- Khi có lỗi migration, dừng rollout và khôi phục từ backup/forward-fix có kiểm soát; không tự sửa schema production bằng SQL ad-hoc.
+- Diễn tập restore trên project thử nghiệm, đối chiếu cả data lẫn migration history.
+- Giữ audit logs, idempotency history và ballot revision history theo retention policy đã duyệt.
+- Không xóa lịch sử chấm để giải phóng dung lượng một cách thủ công.
+- Khi migration lỗi, dừng rollout, lưu log và dùng backup/forward-fix có kiểm soát.

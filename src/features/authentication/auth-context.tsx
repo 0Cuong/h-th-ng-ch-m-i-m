@@ -77,9 +77,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return;
       }
 
+      const isSameUser = profile?.id === nextSession.user.id;
       activeUserIdRef.current = nextSession.user.id;
       setSession(nextSession);
-      setStatus((prev) => (prev === 'AUTHENTICATED' && profile?.id === nextSession.user.id ? 'AUTHENTICATED' : 'PROFILE_LOADING'));
+      if (!isSameUser) {
+        // Never keep the previous account's role/profile visible while a new profile loads.
+        setProfile(null);
+        setAuthError(null);
+      }
+      setStatus((prev) => (prev === 'AUTHENTICATED' && isSameUser ? 'AUTHENTICATED' : 'PROFILE_LOADING'));
 
       try {
         const prof = await supabaseApi.fetchProfile(nextSession.user.id);
@@ -94,13 +100,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         if (!prof.is_active) {
           const client = getSupabaseClient();
-          await client?.auth.signOut();
-          if (seq !== requestSeqRef.current) return;
+          // Commit the disabled state before signOut emits SIGNED_OUT and starts another auth event.
           activeUserIdRef.current = null;
           setSession(null);
           setProfile(null);
           setAuthError('Tài khoản của bạn đã bị quản trị viên vô hiệu hóa.');
           setStatus('DISABLED_ACCOUNT');
+          try {
+            await client?.auth.signOut();
+          } catch (signOutError) {
+            logStructuredError('AuthProvider.disabledAccountSignOut', signOutError);
+          }
           return;
         }
 
@@ -254,10 +264,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const hasRole = useCallback(
     (roles: SystemRole[]) => {
-      if (!profile || !profile.is_active) return false;
+      if (
+        status !== 'AUTHENTICATED' ||
+        !session?.user?.id ||
+        !profile ||
+        profile.id !== session.user.id ||
+        !profile.is_active
+      ) {
+        return false;
+      }
       return roles.includes(profile.system_role);
     },
-    [profile],
+    [profile, session?.user?.id, status],
   );
 
   const value = useMemo<AuthContextValue>(

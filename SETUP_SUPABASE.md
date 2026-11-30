@@ -12,7 +12,7 @@ Repository có `.env.production` chứa URL và Publishable key dùng để buil
 
 ## 2. Migrations hiện tại
 
-Nhánh hardening có **11 migrations**. Database mới phải áp dụng tuần tự từ 001 đến 011:
+Nhánh hardening có **13 migrations**. Database mới phải áp dụng tuần tự từ 001 đến 013:
 
 1. `202611300001_initial_schema.sql` — Schema nghiệp vụ, enum, constraints, indexes, profile provisioning và triggers.
 2. `202611300002_rpc_and_triggers.sql` — RPC chấm điểm, chuyển trạng thái phiên, hủy phiếu, import legacy và trigger rubric.
@@ -25,6 +25,8 @@ Nhánh hardening có **11 migrations**. Database mới phải áp dụng tuần 
 9. `202611300009_ballot_expected_evaluator.sql` — RPC submit yêu cầu expected evaluator ID phải khớp `auth.uid()`, ngăn queue của tài khoản này chạy bằng tài khoản khác.
 10. `202611300010_rls_policy_recursion_guards.sql` — Helper đọc phạm vi session/publication có `SECURITY DEFINER`, search path cố định và `row_security = off`; thay các policy truy vấn chéo gây đệ quy.
 11. `202611300011_qualify_pgcrypto_digest.sql` — Gọi `extensions.digest` tường minh trong submit RPC, giữ nguyên search path chặt.
+12. `202611300012_authoritative_scoring_capability.sql` — Thêm RPC boolean phản ánh chính xác quyền gửi phiếu ở cấp session; UI không còn tự suy đoán quyền từ danh sách member một phần.
+13. `202611300013_realtime_session_members.sql` — Đưa thay đổi phân công thành viên phiên vào Realtime publication để cập nhật lại quyền chấm khi membership thay đổi.
 
 **Không sửa hoặc chạy lặp thủ công các migration đã được ghi nhận trong `supabase_migrations.schema_migrations`.** Khi project đã có migrations 001–007, chỉ áp dụng 008–011 còn thiếu bằng Supabase CLI và kiểm tra migration history trước/sau.
 
@@ -36,7 +38,7 @@ Nhánh hardening có **11 migrations**. Database mới phải áp dụng tuần 
 4. Chạy kiểm thử RLS/integrity và kiểm tra các vai trò Super Admin, Admin, Teacher, Judge, Group Member, Viewer, Disabled.
 5. Chỉ sau khi test project sạch và project có dữ liệu đều đạt mới lên kế hoạch áp dụng production.
 
-CI hiện dựng Supabase local sạch, áp dụng migration và chạy `supabase/tests/rls_verification.sql` bằng `psql` trong một transaction có `ON_ERROR_STOP=1`. Điều này là bằng chứng cho database local dùng trong CI, không chứng minh migration đã được áp dụng vào Supabase project thật của bạn.
+CI hiện dựng Supabase local sạch, áp dụng migrations và chạy `supabase/tests/rls_verification.sql` bằng `psql` trong một transaction có `ON_ERROR_STOP=1`. Workflow cũng kiểm tra seed hai lần và xác minh số lượng dữ liệu mẫu; trạng thái lần chạy mới nhất cần đối chiếu ở PR trước khi rollout. Điều này là bằng chứng cho database local dùng trong CI, không chứng minh migration đã được áp dụng vào Supabase project thật của bạn.
 
 ## 3. Khởi tạo Super Admin đầu tiên
 

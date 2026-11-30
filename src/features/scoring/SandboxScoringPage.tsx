@@ -18,7 +18,7 @@ import {
   validateBallotScores,
 } from '@/lib/analytics/scoring';
 import { deleteDraft, loadDraft, saveDraft } from '@/lib/storage/indexeddb';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 const EVALUATOR_OPTIONS = [
   { code: 'GV', label: 'Giáo viên / BGK' },

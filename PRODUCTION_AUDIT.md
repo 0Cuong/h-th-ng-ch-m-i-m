@@ -64,17 +64,16 @@ File: `supabase/migrations/202611300007_production_integrity_guards.sql`
 
 1. **Không thể INSERT phiên ở trạng thái OPEN/PUBLISHED** từ authenticated client. Phiên mới phải là DRAFT và người tạo phải khớp `auth.uid()`.
 2. **Không được OPEN/PUBLISH phiên nếu rubric không đủ 100 điểm** hoặc thiếu `session_settings`.
-3. **Lịch sử idempotency độc lập** trong `ballot_idempotency_keys`, không bị mất khi một ballot được revision với key mới.
-4. **Snapshot revision đầy đủ** trong `ballot_revision_history` giữ lại điểm từng tiêu chí, ghi chú, tổng điểm, key và payload hash trước khi cập nhật phiếu.
-5. **Advisory scope lock** tuần tự hóa hai request từ cùng evaluator/session/group ngay cả khi mỗi thiết bị tạo key khác nhau.
-6. **Khóa row của group** trong submit ngăn thay đổi class của group chạy đua với thao tác ghi phiếu.
-7. **Advisory transaction lock theo idempotency key** để tuần tự hóa request trùng key đồng thời.
-8. **Thứ tự khóa thống nhất**: session trước, ballot sau trong cả submit và void.
-6. **Storage UUID parser an toàn**; policy không phụ thuộc việc PostgreSQL đánh giá vế trái của AND trước vế phải.
-7. **Profile access theo lớp mà người gọi thực sự quản lý**, thay vì bất kỳ ai chỉ cùng lớp/phiên cũng đọc được toàn bộ profile.
-8. Admin chỉ cập nhật người dùng cấp thấp hơn trong lớp thuộc phạm vi quản lý; không thể tự nâng thành Admin/Super Admin.
-9. Email lookup được yêu cầu class scope.
-10. Không cho chuyển group sang class khác sau khi group đã có session member, ballot hoặc attachment liên kết.
+3. **Lịch sử idempotency độc lập** trong `ballot_idempotency_keys`, không bị mất khi ballot được revision bằng key mới.
+4. **Snapshot revision đầy đủ** trong `ballot_revision_history`: lưu điểm từng tiêu chí, ghi chú, tổng điểm, key và payload hash trước khi cập nhật phiếu.
+5. **Advisory scope lock** tuần tự hóa hai request cùng evaluator/session/group ngay cả khi hai thiết bị sinh key khác nhau.
+6. **Khóa row group** trong submit để việc chuyển group sang class khác không chạy đua với thao tác ghi phiếu.
+7. **Thứ tự khóa thống nhất**: session trước, ballot sau trong submit và void; request trùng idempotency key được advisory lock riêng.
+8. **Storage UUID parser an toàn**; policy không phụ thuộc thứ tự short-circuit của PostgreSQL.
+9. **Profile access theo phạm vi quản lý lớp**. Tài khoản bị khóa vẫn đọc được đúng profile của chính mình để Auth nhận diện `DISABLED_ACCOUNT`, nhưng không thể cập nhật hoặc đọc profile khác.
+10. **Admin scoped**: Admin chỉ cập nhật người dùng cấp thấp hơn trong lớp mình quản lý; không thể tự nâng quyền thành Admin/Super Admin.
+11. **Email lookup scoped**: RPC yêu cầu class ID do caller quản lý và không trả tài khoản gắn với các lớp/phiên ngoài phạm vi đó.
+12. **Group class reassignment protection**: không chuyển group khi đã có session member, ballot hoặc attachment liên kết.
 
 Lưu ý: migration này **chưa được xác nhận trên Supabase production**. Việc tạo file trên GitHub không đồng nghĩa migration đã được áp dụng.
 
@@ -93,9 +92,9 @@ Files:
 - `src/stores/app-context.tsx`
 - `src/lib/storage/offline-queue.test.ts`
 
-- Queue cũ mắc ở SYNCING quá 2 phút sẽ được phục hồi về PENDING_SYNC.
+- Khi đã lấy được khóa queue độc quyền, mọi item còn SYNCING được phục hồi ngay về PENDING_SYNC bằng cùng idempotency key.
 - Giữ nguyên idempotency key khi retry.
-- Bổ sung unit test cho trường hợp tab/browser chết giữa quá trình sync.
+- Bổ sung unit test cho trường hợp tab/browser chết giữa quá trình sync và lịch retry transient lỗi.
 
 ### 3.4 Draft / chẩn đoán
 

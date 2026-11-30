@@ -63,6 +63,35 @@ jobs:
           path: ./dist
           retention-days: 7
 
+  database:
+    name: Supabase Migrations & RLS Regression Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: 3.4.0
+
+      - name: Initialize local Supabase configuration
+        run: supabase init --force
+
+      - name: Start local Supabase stack
+        run: supabase start -x studio,mailpit,edge-runtime,logflare,vector,postgres-meta,imgproxy
+
+      - name: Apply all migrations to a clean local database
+        run: supabase db reset --no-seed
+
+      - name: Run adversarial RLS and integrity regression suite
+        run: supabase db query --file supabase/tests/rls_verification.sql
+
+      - name: Stop local Supabase stack
+        if: always()
+        run: supabase stop --no-backup
+
   deploy:
     name: Deploy to GitHub Pages
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -70,7 +99,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: verify
+    needs: [verify, database]
     steps:
       - name: Deploy to GitHub Pages
         id: deployment

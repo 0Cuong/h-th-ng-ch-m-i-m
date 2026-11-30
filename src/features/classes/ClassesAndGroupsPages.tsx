@@ -67,10 +67,7 @@ export const ClassesPage: React.FC = () => {
   const createMutation = useMutation({
     mutationFn: async (values: ClassFormValues) => {
       if (!profile) throw new Error('Chưa xác thực người dùng');
-      return supabaseApi.createClass({
-        ...values,
-        owner_id: profile.id,
-      });
+      return supabaseApi.createClass(values);
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['classes'] });

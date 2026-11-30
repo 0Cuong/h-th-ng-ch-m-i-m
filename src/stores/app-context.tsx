@@ -375,6 +375,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               scores: item.scores,
               note: item.note,
               idempotencyKey: item.idempotencyKey,
+              expectedEvaluatorId: item.ownerUserId,
             });
             await removePendingSubmission(item.id);
             synced += 1;

@@ -198,6 +198,9 @@ jobs:
           # transaction and stops immediately on the first SQL error.
           psql "$DB_URL" --set ON_ERROR_STOP=1 --file supabase/tests/rls_verification.sql
 
+      - name: Run independent-connection concurrency regressions
+        run: bash supabase/tests/concurrency.sh "$DB_URL"
+
       - name: Stop local Supabase stack
         if: always()
         run: supabase stop --no-backup

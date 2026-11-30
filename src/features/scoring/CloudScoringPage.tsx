@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { APP_CONFIG } from '@/app/app-config';
 import { ConfirmDialog, InlineAlert, PageHeader, SkeletonBlock } from '@/components/ui/Primitives';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import {
   canEvaluatorScoreGroup,
   getRubricMaxTotal,
@@ -24,7 +24,7 @@ import { subscribeToSessionRealtime } from '@/lib/supabase/realtime';
 import { classifyError } from '@/lib/utils/errors';
 import { createIdempotencyKey } from '@/lib/utils/retry';
 import { supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 export const CloudScoringPage: React.FC = () => {
   const { sessionId: paramSessionId } = useParams<{ sessionId?: string }>();

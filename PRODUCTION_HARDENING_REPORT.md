@@ -2,78 +2,130 @@
 
 **Project:** 0CUONG SCORING SYSTEM  
 **Repository:** https://github.com/0Cuong/h-th-ng-ch-m-i-m  
-**Branch:** hardening/production-readiness  
+**Branch:** `hardening/production-readiness`  
 **Pull request:** https://github.com/0Cuong/h-th-ng-ch-m-i-m/pull/1 (DRAFT)  
-**Baseline main:** 2947b201a023c5ebf230e65feaebfb9ebfe7b385  
-**Assessment:** hardening CI PASS for verified commit; live production acceptance still incomplete.
+**Supabase project:** `he thong cham diem luong van can` / `uiygresfbjlrytrhkcgi`  
+**Assessment:** Live Supabase migrations 001–016 applied; production onboarding/deployment gates remain open.
 
-## Executive summary
+## 1. Live Supabase connection
 
-The hardening branch now contains database migrations 001–014, updated scoring permission checks, owner-bound offline submission, stable ballot idempotency, RLS recursion guards, private authorization helpers, export formula-injection protection, seed idempotency checks, and expanded CI regression tests.
+The connected Cloud project was verified as ACTIVE_HEALTHY in Singapore (`ap-southeast-1`).
 
-Verified GitHub Actions run:
+- Project URL: `https://uiygresfbjlrytrhkcgi.supabase.co`
+- Frontend branch `.env.production` contains the project's URL and Publishable key.
+- No service-role key, Supabase secret key, database password or access token is placed in frontend configuration.
+- Supabase migration history confirms all migrations 001–016 are applied.
+- The Git migration filenames were aligned to the versions actually recorded by Supabase Cloud, so future CLI migration checks will not see duplicate pending versions.
 
-- [Run 46453850110](https://github.com/0Cuong/h-th-ng-ch-m-i-m/actions/runs/46453850110)
-- Verified commit: 0fd79a4e6c7c1b9e1b91d2c9d0d9697a8c3b51ca
-- Database job: PASS — clean local Supabase, migrations 001–014, seed twice, RLS/integrity regression.
-- Verify job: PASS — npm ci, TypeScript, ESLint, unit tests, Cloudflare base path build, GitHub Pages base path build.
-- Pages deploy job: skipped for PR, as intended.
+### Live database verification
 
-After that verified commit, the branch received documentation/seed-header updates. CI for the latest head must be read from the PR before claiming the latest commit has been re-verified.
+Confirmed using SQL against the Cloud project:
 
-## Changes delivered
+- 16 public tables; RLS enabled on every table.
+- `ballot_idempotency_keys` and `ballot_revision_history` exist.
+- Authenticated cannot SELECT either internal history table.
+- Old five-argument `submit_ballot_tx` is not executable by authenticated; six-argument expected-evaluator wrapper is executable.
+- `can_submit_session_ballot` exists.
+- Authorization helpers exist in `private`, with public invoker wrappers.
+- `private.guard_attachment_scope()` exists.
+- No project data was overwritten.
 
-### Database and security
+Current row counts at verification time:
 
-- Session starts DRAFT-only; rubric/settings requirements enforced before OPEN/PUBLISHED.
-- Server-side submit validates active identity, session state, evaluator eligibility, target group, rubric, score range/increment, and computes total score.
-- Stable idempotency and payload-hash handling; key replay cannot disclose another evaluator's data or alter an existing different payload.
-- Transaction locks serialize submit with session transition and group reassignment.
-- Revision history and void/correction auditing preserve previous scoring state.
-- State machine restricts backward/terminal transitions and records exceptional reopen paths.
-- RLS policy recursion fixed through separated membership/visibility helpers.
-- SECURITY DEFINER helpers moved to a non-exposed private schema with restricted grants and pinned search paths; public wrappers are invoker-only.
-- A database capability RPC decides whether the current user may submit; frontend no longer infers authorization from partial member lists.
-- Realtime now observes session-member assignment changes.
-- Seed script is ordered and tested for idempotency.
-- RLS regression checks role isolation, disabled users, anti-self-scoring, RPC grants, immutable audit logs, and security-definer search paths.
+| Data | Rows |
+|---|---:|
+| auth.users | 0 |
+| profiles | 0 |
+| classes | 0 |
+| scoring_sessions | 0 |
+| ballots | 0 |
 
-### Frontend and offline recovery
+The database is connected and schema-ready, but has no registered user, Super Admin, class, scoring session, or ballot yet.
 
-- Auth states distinguish profile failure, disabled accounts and expired sessions.
-- Pending submissions include the original owner identity.
-- Queue sync supplies the original owner as expected evaluator and database RPC compares it with auth.uid().
-- Draft stores a stable idempotency key and payload fingerprint before network submission.
-- Timeout/retry reuses the same key.
-- Queue state and recovery logic retain failed/conflict items rather than silently deleting them.
-- Submit eligibility is queried from PostgreSQL and refreshed on membership Realtime events.
-- CSV export guards whitespace/BOM-prefixed spreadsheet formulas.
+## 2. Applied database migrations
 
-### CI / documentation
+| Migration | Cloud version |
+|---|---|
+| 001 initial_schema | `202611300001` |
+| 002 rpc_and_triggers | `202611300002` |
+| 003 rls_policies | `202611300003` |
+| 004 storage | `202611300004` |
+| 005 production_hardening_enum | `202611300005` |
+| 006 production_hardening | `202611300006` |
+| 007 production_integrity_guards | `20261130163429` |
+| 008 rls_recursion_fix | `20261130163839` |
+| 009 ballot_expected_evaluator | `20261130164007` |
+| 010 rls_policy_recursion_guards | `20261130164012` |
+| 011 qualify_pgcrypto_digest | `20261130164019` |
+| 012 authoritative_scoring_capability | `20261130164026` |
+| 013 realtime_session_members | `20261130164032` |
+| 014 private_authorization_helpers | `20261130164038` |
+| 015 attachment_scope_guard | `20261130164045` |
+| 016 disabled_account_destructive_guards | `20261130164052` |
 
-- SQL regression runs with psql --set ON_ERROR_STOP=1 so multi-statement SQL is executed correctly.
-- CI applies migrations to a clean local Supabase database.
-- CI executes seed.sql twice and asserts stable counts.
-- CI runs role-based RLS/integrity regression.
-- SETUP_SUPABASE.md describes all 14 migrations, key handling, seed and safe rollout.
-- PRODUCTION_AUDIT.md lists verified evidence, open gates and the current NO-GO decision.
+Migrations 009–016 were applied in order, and each resulting version was read back from Supabase migration history.
 
-## Remaining blockers — do not skip
+## 3. CI evidence
 
-1. **Live Supabase test project:** apply migrations to a separate Supabase Cloud test project, inspect migration history, and run the regression suite against it. CI local Docker does not prove remote project compatibility or current project state.
-2. **Concurrency:** add two independent PostgreSQL connections/browser sessions for submit-vs-lock, submit-vs-void, two-device duplicate key, and payload-conflict races.
-3. **Browser E2E:** exercise admin setup, evaluator login, scoring, realtime refresh, logout/account switch, offline queue, recovery, and export using separate browser contexts.
-4. **Storage reconciliation:** test failed object upload/metadata insert and deletion; add a managed orphan cleanup/reconciliation process.
-5. **Deployment:** GitHub Pages previously returned HTTP 404 because Pages was not enabled/configured. Enable it in repository Settings → Pages, or verify a live Cloudflare Pages deployment URL.
-6. **Backup/restore:** complete a backup and restore rehearsal in the test project; validate both data and migration state.
-7. **Dependency audit:** npm install logs reported four moderate advisories. Run and classify npm audit; update affected dependencies safely and record whether each finding affects production runtime or development tooling.
+Verified GitHub Actions run: [46463916405](https://github.com/0Cuong/h-th-ng-ch-m-i-m/actions/runs/46463916405)  
+Verified commit: `ffb8df444b1329402495b62d0d258931d185553d`
 
-## Current verdict
+- npm ci and dependency audit: PASS
+- TypeScript: PASS
+- ESLint: PASS
+- Unit tests: PASS
+- Cloudflare build base `/`: PASS
+- GitHub Pages build base `/h-th-ng-ch-m-i-m/`: PASS
+- Supabase local migrations 001–016: PASS
+- Seed executed twice with stable counts: PASS
+- Adversarial RLS/integrity regression: PASS
+- Independent-connection concurrency regression: PASS
+- PR Pages deployment: skipped, as intended
 
-- Source hardening: materially improved.
-- Verified local CI: PASS on run 46453850110.
-- Live cloud deployment: not verified.
-- Production: **NO-GO** until the remaining acceptance gates are completed.
-- Merge: keep PR #1 in draft until review and external environment verification.
+After this verified commit, migration filenames were aligned with live Cloud versions and documentation/seed header were updated. CI for the new head must pass before merge; do not treat run 46463916405 as proof of those later documentation/rename commits.
 
-Never copy a Supabase service_role key or database password into a VITE_* variable or frontend bundle.
+## 4. Hardening changes in source
+
+- Session creation is DRAFT-only; rubric/settings are checked before opening/publishing.
+- Ballot idempotency persists across revisions, including immutable revision snapshots.
+- Submit, void, class/group changes and expected evaluator identity are checked server-side.
+- Concurrent requests for the same evaluator/session/group are serialized.
+- RLS recursion paths have been split and private authorization helpers moved out of the exposed API schema.
+- Session scoring capability is decided by a server RPC and refreshed through membership Realtime.
+- Attachment scope checks validate class/session/group and the Storage object path.
+- Disabled accounts are restricted from destructive class/attachment/Storage actions.
+- Offline queue is owner-bound, stable-keyed, recoverable and bounded-retry.
+- Seed is idempotent and CI runs it twice.
+- CSV export guards spreadsheet formula injection.
+
+## 5. Supabase Advisor findings after migration 016
+
+The latest Advisor run reported:
+
+- 8 performance warnings: auth/RLS initialization calls are re-evaluated per row in selected policies. Optimize with scalar subqueries such as `(select auth.uid())` / equivalent safe wrappers, then re-check query plans.
+- 10 warnings for authenticated execution of SECURITY DEFINER RPCs. These are intended public business RPCs (create class/session, submit, import, transition, etc.), not the private authorization helpers. Keep only the required authenticated grants and retain server-side authorization/input checks on every RPC.
+- 2 INFO findings for RLS-enabled tables without client SELECT policies: `ballot_idempotency_keys` and `ballot_revision_history`. This is intentionally fail-closed; authenticated cannot read these tables. Do not add policies merely to silence the linter.
+
+The warnings have been recorded, not hidden. A function-by-function grant/security review and RLS performance cleanup remain follow-up work.
+
+## 6. Remaining production blockers
+
+1. **First user and Super Admin:** the Cloud project currently has zero Auth users. Register the intended first account, then bootstrap exactly that email through `supabase/bootstrap_super_admin.sql`. Do not guess or fabricate the email.
+2. **Live hosting:** GitHub Pages previously returned HTTP 404 because Pages was not enabled/configured. Enable it in repository Settings → Pages, or set up and verify a Cloudflare Pages deployment URL. PR workflow correctly skips deployment.
+3. **Auth redirect configuration:** set Supabase Site URL and allowed redirect URLs only after the production domain is known; test real signup/login/logout.
+4. **Browser E2E:** test two separate user/browser contexts for admin assignment, scoring, Realtime, account switch, offline recovery and exports.
+5. **Storage E2E/reconciliation:** test real upload/download/delete and managed orphan-file recovery.
+6. **Backup/restore:** rehearse backup restoration in a separate test project and verify migration/data integrity.
+7. **Advisor cleanup:** optimize the 8 RLS initplan warnings and review the 10 intentionally callable SECURITY DEFINER RPCs with a function-level permission matrix.
+
+## 7. Current decision
+
+- Supabase live schema: **connected; migrations 001–016 applied**.
+- Frontend configuration on hardening branch: **configured to the correct project using Publishable key**.
+- Live website deployment: **not verified**.
+- First login/Super Admin: **not set up**.
+- Seed: **not run on Cloud** (intentionally; no active profile exists).
+- Production: **NO-GO** until onboarding, deployment, E2E, backup/restore and advisor follow-ups pass.
+- PR #1 remains **DRAFT**; `main` has not been modified.
+
+Never put a Supabase service-role/secret key or database password in a frontend bundle or `VITE_*` variable.

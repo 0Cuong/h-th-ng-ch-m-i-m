@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeBallotPayloadHash,
   createPendingSubmission,
+  isAutomaticRetryDue,
   isItemOwnedByUser,
   isStaleSyncingSubmission,
   isSyncableQueueItem,
@@ -71,10 +72,17 @@ test('offline queue creates unique idempotency keys, deterministic payloadHash, 
   assert.equal(authReq.attempts, 0);
   assert.equal(isSyncableQueueItem(authReq, 'user-a'), true);
 
-  const failed = transitionSyncState(item, 'FAILED', 'Network timeout');
+  const failed = transitionSyncState(item, 'FAILED', 'Network timeout', true);
   assert.equal(failed.attempts, 1);
   assert.equal(failed.syncState, 'FAILED');
+  assert.ok(failed.nextAttemptAt);
+  assert.equal(isAutomaticRetryDue(failed, Date.parse(failed.nextAttemptAt!) - 1), false);
+  assert.equal(isAutomaticRetryDue(failed, Date.parse(failed.nextAttemptAt!) + 1), true);
   assert.equal(shouldRetainPendingItem(failed), true);
+
+  const permanentFailure = transitionSyncState(item, 'FAILED', 'Permission denied', false);
+  assert.equal(permanentFailure.nextAttemptAt, undefined);
+  assert.equal(isAutomaticRetryDue(permanentFailure), false);
 
   const conflict = transitionSyncState(failed, 'CONFLICT', 'Phiếu đã tồn tại trên server');
   assert.equal(conflict.attempts, 2);

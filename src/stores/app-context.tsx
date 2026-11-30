@@ -34,7 +34,9 @@ import {
 import {
   createPendingSubmission,
   isItemOwnedByUser,
+  isStaleSyncingSubmission,
   isSyncableQueueItem,
+  recoverStaleSyncingSubmission,
   transitionSyncState,
 } from '@/lib/storage/offline-queue';
 import { classifyError } from '@/lib/utils/errors';
@@ -339,7 +341,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const leasedResult = await withQueueSyncLease(async () => {
         const items = await listPendingSubmissions();
-        const mySyncables = items.filter((item) => isSyncableQueueItem(item, currentUserId));
+        const recoveredItems = items.map((item) => recoverStaleSyncingSubmission(item));
+        const recoveredWrites = recoveredItems.filter((item, index) => item !== items[index]);
+        if (recoveredWrites.length > 0) {
+          await Promise.all(recoveredWrites.map((item) => putPendingSubmission(item)));
+          setAllPendingSubmissions(recoveredItems);
+        }
+        const mySyncables = recoveredItems.filter((item) => isSyncableQueueItem(item, currentUserId));
         let synced = 0;
         let failed = 0;
 
@@ -390,7 +398,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // Automatic queue recovery on reconnect / authentication / tab focus
   useEffect(() => {
     if (!isOnline || authStatus !== 'AUTHENTICATED' || !currentUserId) return;
-    const hasPending = pendingSubmissions.some((i) => i.syncState === 'PENDING_SYNC' || i.syncState === 'AUTH_REQUIRED');
+    const hasPending = pendingSubmissions.some(
+      (item) =>
+        item.syncState === 'PENDING_SYNC' ||
+        item.syncState === 'AUTH_REQUIRED' ||
+        isStaleSyncingSubmission(item),
+    );
     if (hasPending) {
       void syncPendingQueue().then((res) => {
         if (res.synced > 0) {

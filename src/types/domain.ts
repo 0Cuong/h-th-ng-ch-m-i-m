@@ -257,6 +257,7 @@ export interface PendingSubmission {
   note: string;
   syncState: SyncState;
   attempts: number;
+  nextAttemptAt?: string;
   lastError?: string;
   createdAt: string;
   updatedAt: string;

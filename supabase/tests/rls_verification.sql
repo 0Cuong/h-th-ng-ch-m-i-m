@@ -69,7 +69,7 @@ begin
        select 1
        from pg_proc p
        join pg_namespace n on n.oid = p.pronamespace
-       where n.nspname = 'public'
+       where n.nspname in ('public', 'private')
          and p.prosecdef = true
          and has_function_privilege('anon', p.oid, 'EXECUTE')
      )
@@ -81,7 +81,7 @@ begin
     select 1
     from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public'
+    where n.nspname in ('public', 'private')
       and p.prosecdef = true
       and not exists (
         select 1 from unnest(coalesce(p.proconfig, array[]::text[])) cfg

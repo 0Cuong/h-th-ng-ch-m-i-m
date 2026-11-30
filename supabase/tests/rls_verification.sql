@@ -80,6 +80,8 @@ declare
   v_class_b uuid := gen_random_uuid();
   v_group_a1 uuid := gen_random_uuid();
   v_group_a2 uuid := gen_random_uuid();
+  v_group_b1 uuid := gen_random_uuid();
+  v_created_class uuid;
   v_sess_a uuid;
   v_bad_sess uuid;
   v_visible integer;
@@ -115,20 +117,21 @@ begin
   insert into public.groups (id, class_id, code, name, display_order)
   values
     (v_group_a1, v_class_a, 'G1', 'Group A1', 1),
-    (v_group_a2, v_class_a, 'G2', 'Group A2', 2);
+    (v_group_a2, v_class_a, 'G2', 'Group A2', 2),
+    (v_group_b1, v_class_b, 'G1', 'Group B1', 1);
 
   -- Switch JWT context to Teacher A and verify atomic class creation.
   perform set_config('request.jwt.claim.sub', v_teacher_a::text, true);
   perform set_config('role', 'authenticated', true);
 
-  v_bad_sess := (public.create_class_tx(
+  v_created_class := (public.create_class_tx(
     'Atomic class test',
     'Class creation must include owner membership',
     '2026-2027'
   )).id;
   if not exists (
     select 1 from public.class_members cm
-    where cm.class_id = v_bad_sess and cm.user_id = v_teacher_a and cm.member_role = 'TEACHER'
+    where cm.class_id = v_created_class and cm.user_id = v_teacher_a and cm.member_role = 'TEACHER'
   ) then
     raise exception 'INTEGRITY FAILURE: create_class_tx did not create owner membership.';
   end if;
@@ -143,6 +146,37 @@ begin
 
   select id into v_crit_1 from public.rubric_criteria where session_id = v_sess_a and code = 'TC1';
   select id into v_crit_2 from public.rubric_criteria where session_id = v_sess_a and code = 'TC2';
+
+  -- A group from Class B must not be attachable to a Class A session.
+  perform set_config('role', 'postgres', true);
+  v_blocked := false;
+  begin
+    insert into public.session_members (session_id, user_id, role, group_id, is_active)
+    values (v_sess_a, v_member_g1, 'GROUP_MEMBER', v_group_b1, true);
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'INTEGRITY FAILURE: a Class B group was attached to a Class A session member!';
+  end if;
+
+  v_blocked := false;
+  begin
+    insert into public.ballots (
+      session_id, evaluator_id, evaluator_role, target_group_id, status,
+      total_score, note, idempotency_key, is_legacy_unverified
+    )
+    values (
+      v_sess_a, v_teacher_a, 'TEACHER', v_group_b1, 'SUBMITTED',
+      100, 'cross-class test', 'cross-class-ballot-test', false
+    );
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'INTEGRITY FAILURE: a Class B group was used as a Class A ballot target!';
+  end if;
+  perform set_config('role', 'authenticated', true);
 
   -- Test 0: authenticated users cannot insert a session that is already OPEN.
   v_blocked := false;

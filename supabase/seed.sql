@@ -1,5 +1,5 @@
 -- CHẤM ĐIỂM & NHẬN XÉT DỰ ÁN STEAM NGỮ VĂN 12 — Seed Data (Idempotent & Trigger-Safe)
--- Chạy SAU khi đã áp dụng migrations 0001..0013 và tạo ít nhất 1 user (bootstrap_super_admin.sql).
+-- Chạy SAU khi đã áp dụng migrations 0001..0014 và tạo ít nhất 1 user (bootstrap_super_admin.sql).
 
 -- 1. Global default deterministic comment templates (zero-AI)
 --    Sử dụng partial unique index uq_comment_templates_global_tier (where session_id is null)

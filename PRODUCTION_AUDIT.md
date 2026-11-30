@@ -27,7 +27,7 @@ CI run `46438251357` trên baseline `2947b201` có kết quả:
 
 Log deploy ghi rõ Pages deployment không tồn tại và yêu cầu bật GitHub Pages trong repository Settings. Đây là cấu hình GitHub bên ngoài workflow, không phải lỗi compile.
 
-**Đánh giá tạm thời:** khoảng **8/10 về mức độ hardening của mã nguồn** sau các thay đổi mới; **Production GO/NO-GO: NO-GO** cho đến khi migration mới và kiểm thử database thực sự chạy qua môi trường PostgreSQL/Supabase kiểm soát.
+**Đánh giá tạm thời:** khoảng **8.5/10 về mức độ hardening của mã nguồn** sau các thay đổi mới; **Production GO/NO-GO: NO-GO** cho đến khi migration mới và kiểm thử database thực sự chạy qua môi trường PostgreSQL/Supabase kiểm soát.
 
 Điểm 8/10 là nhận định kỹ thuật định tính, không phải chứng nhận bảo mật hay kết quả stress test.
 
@@ -65,8 +65,11 @@ File: `supabase/migrations/202611300007_production_integrity_guards.sql`
 1. **Không thể INSERT phiên ở trạng thái OPEN/PUBLISHED** từ authenticated client. Phiên mới phải là DRAFT và người tạo phải khớp `auth.uid()`.
 2. **Không được OPEN/PUBLISH phiên nếu rubric không đủ 100 điểm** hoặc thiếu `session_settings`.
 3. **Lịch sử idempotency độc lập** trong `ballot_idempotency_keys`, không bị mất khi một ballot được revision với key mới.
-4. **Advisory transaction lock theo idempotency key** để tuần tự hóa request trùng key đồng thời.
-5. **Thứ tự khóa thống nhất**: session trước, ballot sau trong cả submit và void.
+4. **Snapshot revision đầy đủ** trong `ballot_revision_history` giữ lại điểm từng tiêu chí, ghi chú, tổng điểm, key và payload hash trước khi cập nhật phiếu.
+5. **Advisory scope lock** tuần tự hóa hai request từ cùng evaluator/session/group ngay cả khi mỗi thiết bị tạo key khác nhau.
+6. **Khóa row của group** trong submit ngăn thay đổi class của group chạy đua với thao tác ghi phiếu.
+7. **Advisory transaction lock theo idempotency key** để tuần tự hóa request trùng key đồng thời.
+8. **Thứ tự khóa thống nhất**: session trước, ballot sau trong cả submit và void.
 6. **Storage UUID parser an toàn**; policy không phụ thuộc việc PostgreSQL đánh giá vế trái của AND trước vế phải.
 7. **Profile access theo lớp mà người gọi thực sự quản lý**, thay vì bất kỳ ai chỉ cùng lớp/phiên cũng đọc được toàn bộ profile.
 8. Admin chỉ cập nhật người dùng cấp thấp hơn trong lớp thuộc phạm vi quản lý; không thể tự nâng thành Admin/Super Admin.

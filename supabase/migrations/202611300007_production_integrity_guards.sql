@@ -1047,12 +1047,12 @@ create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
 set search_path = pg_catalog
-as $
+as $function$
 begin
   new.updated_at := pg_catalog.now();
   return new;
 end;
-$;
+$function$;
 
 -- All Storage policies that used this permissive parser were replaced above
 -- with safe_uuid(). Remove the obsolete helper to prevent direct RPC exposure.

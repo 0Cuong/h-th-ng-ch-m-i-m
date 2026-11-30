@@ -535,6 +535,7 @@ export const supabaseApi = {
     scores: Record<string, number>;
     note: string;
     idempotencyKey: string;
+    expectedEvaluatorId: string;
   }): Promise<BallotRecord> {
     const client = requireSupabaseClient();
     const { data, error } = await client.rpc('submit_ballot_tx', {
@@ -543,6 +544,7 @@ export const supabaseApi = {
       p_scores: params.scores,
       p_note: params.note,
       p_idempotency_key: params.idempotencyKey,
+      p_expected_evaluator_id: params.expectedEvaluatorId,
     });
     if (error) throw logStructuredError('submitBallotViaRpc', error);
     const b = data as Omit<BallotRecord, 'scores'>;

@@ -46,8 +46,8 @@ create policy "Authenticated class members can view project assets"
     and bucket_id = 'project-assets'
     and case
       when public.is_super_admin() then true
-      when public.is_safe_uuid((storage.foldername(name))[1])
-        then public.is_class_member(((storage.foldername(name))[1])::uuid)
+      when public.safe_uuid((storage.foldername(name))[1]) is not null
+        then public.is_class_member(public.safe_uuid((storage.foldername(name))[1]))
       else false
     end
   );
@@ -60,8 +60,8 @@ create policy "Authenticated class members can upload project assets"
     and bucket_id = 'project-assets'
     and case
       when public.is_super_admin() then true
-      when public.is_safe_uuid((storage.foldername(name))[1])
-        then public.is_class_member(((storage.foldername(name))[1])::uuid)
+      when public.safe_uuid((storage.foldername(name))[1]) is not null
+        then public.is_class_member(public.safe_uuid((storage.foldername(name))[1]))
       else false
     end
   );
@@ -75,8 +75,8 @@ create policy "Uploaders or class managers can delete project assets"
     and (
       owner = auth.uid()
       or case
-        when public.is_safe_uuid((storage.foldername(name))[1])
-          then public.can_manage_class(((storage.foldername(name))[1])::uuid)
+        when public.safe_uuid((storage.foldername(name))[1]) is not null
+          then public.can_manage_class(public.safe_uuid((storage.foldername(name))[1]))
         else false
       end
     )

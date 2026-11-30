@@ -53,8 +53,8 @@ jobs:
           // Temporary, explicit allowlist for two upstream Workbox transitive advisories.
           // New advisories at the same severity must fail CI until reviewed.
           const acceptedAdvisories = new Set([
-            'GHSA-3g3m-2fjr-6pw4',
-            'GHSA-g3hv-75wg-m249',
+            'GHSA-3G3M-2FJR-6PW4',
+            'GHSA-G3HV-75WG-M249',
           ]);
           const observedAdvisories = new Set();
           for (const [name, item] of Object.entries(report.vulnerabilities ?? {})) {

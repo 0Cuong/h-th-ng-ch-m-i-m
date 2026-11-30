@@ -89,6 +89,9 @@ export const CloudScoringPage: React.FC = () => {
       onChange: () => {
         void queryClient.invalidateQueries({ queryKey: ['ballots', activeSessionId] });
         void queryClient.invalidateQueries({ queryKey: ['session-bundle', activeSessionId] });
+        void queryClient.invalidateQueries({
+          queryKey: ['can-submit-session-ballot', activeSessionId, profile?.id],
+        });
       },
     });
     return unsub;

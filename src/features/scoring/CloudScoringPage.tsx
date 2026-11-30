@@ -340,14 +340,13 @@ export const CloudScoringPage: React.FC = () => {
       try {
         await deleteDraft(draftKey);
         pushToast('success', `Đã đồng bộ phiếu chấm lên Supabase cho ${currentGroup.name}.`);
-      } catch (cleanupError) {
+      } catch {
         // The server already committed this idempotency key. A local cleanup
         // failure must not be reported as a failed submission or enqueue a new key.
         pushToast(
           'warning',
           `Phiếu của ${currentGroup.name} đã được máy chủ xác nhận, nhưng bản nháp cục bộ chưa xóa được. Hãy kiểm tra lịch sử trước khi thao tác lại.`,
         );
-        classifyError(cleanupError);
       }
     } catch (err) {
       const classified = classifyError(err);

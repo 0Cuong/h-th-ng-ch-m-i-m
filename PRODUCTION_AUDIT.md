@@ -2,205 +2,200 @@
 
 **Ngày rà soát:** 2026-11-30  
 **Repository:** https://github.com/0Cuong/h-th-ng-ch-m-i-m  
-**Baseline `main`:** `2947b201a023c5ebf230e65feaebfb9ebfe7b385`  
-**Nhánh hardening:** `hardening/production-readiness`  
-**PR:** https://github.com/0Cuong/h-th-ng-ch-m-i-m/pull/1 (draft; chưa merge)  
-**Trạng thái:** HARDENING ĐÃ CÓ BẰNG CHỨNG CI CỤC BỘ — CHƯA ĐƯỢC PHÊ DUYỆT PRODUCTION
+**Nhánh:** `hardening/production-readiness`  
+**PR:** https://github.com/0Cuong/h-th-ng-ch-m-i-m/pull/1 (DRAFT, chưa merge)  
+**Project Supabase:** `he thong cham diem luong van can`  
+**Project Ref:** `uiygresfbjlrytrhkcgi`  
+**Trạng thái:** CLOUD SCHEMA ĐÃ KẾT NỐI 001–016 — CHƯA SẴN SÀNG VẬN HÀNH PRODUCTION
 
 ---
 
 ## 1. Kết luận điều hành
 
-Lần audit đầu đánh giá dự án chưa đủ an toàn để sử dụng với dữ liệu chấm điểm chính thức. Các điểm yếu tập trung ở quyền RPC/RLS, vòng đời phiên, idempotency, retry khi mất mạng, tính nhất quán dữ liệu, và việc CI chưa chạy kiểm thử PostgreSQL thật.
+Lần audit ban đầu xác định project còn rủi ro ở RLS/RPC, vòng đời phiên, idempotency, offline queue, concurrency và CI chưa kiểm thử database thật. Nhánh hardening đã xử lý phần lớn các vấn đề ở source và bổ sung test PostgreSQL/Supabase local.
 
-Nhánh hardening đã bổ sung các migration 0008–0014, sửa frontend queue/scoring, mở rộng SQL regression, kiểm tra seed idempotency và đồng bộ tài liệu.
+**Kết nối Supabase Cloud đã thực hiện:**
+- Xác nhận đúng project `he thong cham diem luong van can`, region `ap-southeast-1`, trạng thái `ACTIVE_HEALTHY`.
+- Frontend trên nhánh hardening có `.env.production` với URL và Publishable key đúng project; không có `service_role`, Secret key, access token hoặc database password.
+- Áp dụng thành công toàn bộ migration 001–016 vào project Cloud.
+- Đối chiếu migration history của Cloud với các version đã ghi nhận.
+- Kiểm tra SQL sau migration: bảng lịch sử ballot/idempotency, RPC submit có expected evaluator, capability RPC, helper private và trigger attachment đều tồn tại.
+- Xác nhận role `authenticated` không thể SELECT hai bảng lịch sử nội bộ và không thể gọi RPC submit cũ 5 tham số.
+- Dữ liệu nghiệp vụ vẫn trống; không có tài khoản nào và chưa chạy seed.
 
-**Bằng chứng CI quan trọng:**
+**CI gần nhất đã kiểm chứng migrations 001–016 trên Supabase local sạch:**  
+[Workflow run 46463916405](https://github.com/0Cuong/h-th-ng-ch-m-i-m/actions/runs/46463916405), commit `ffb8df444b1329402495b62d0d258931d185553d`.
+- Frontend job: PASS — dependency audit, TypeScript, ESLint, unit tests, Cloudflare build và GitHub Pages build.
+- Database job: PASS — start Supabase, apply migrations 001–016, seed hai lần, RLS/integrity suite và concurrency regression.
+- Pages deploy: SKIPPED do đây là pull request; đúng thiết kế.
 
-- Workflow run [46453850110](https://github.com/0Cuong/h-th-ng-ch-m-i-m/actions/runs/46453850110), commit `0fd79a4e6c7c1b9e1b91d2c9d0d9697a8c3b51ca`: cả hai job đều SUCCESS. Database job áp dụng migrations 001–014 trên Supabase local sạch, chạy seed hai lần, rồi chạy toàn bộ `supabase/tests/rls_verification.sql` thành công. Verify job chạy `npm ci`, TypeScript, ESLint, unit tests và hai bản build thành công.
-- Workflow run [46451584018](https://github.com/0Cuong/h-th-ng-ch-m-i-m/actions/runs/46451584018), commit `e266e590...`: trước khi thêm migration 012–014, seed hai lần và SQL regression cũng PASS.
-- Có các lần CI thất bại trung gian do lỗi trong test harness/cú pháp migration; các lỗi đó đã được sửa trước run 46453850110. Không được lấy các lần thất bại cũ làm trạng thái cuối cùng, nhưng vẫn giữ lịch sử để audit.
+Sau run trên, migration file names được đổi để khớp version do Cloud ghi nhận; tài liệu và seed header cũng vừa được cập nhật. Cần CI của head mới nhất xác nhận lại các thay đổi đồng bộ tên/tài liệu trước khi merge. Không lấy run cũ để khẳng định commit mới nhất đã xanh.
 
-Run 46453850110 là bằng chứng local/CI, không phải bằng chứng migrations đã được áp dụng lên Supabase Cloud thật. Sau run đó có cập nhật tài liệu và header seed; workflow cho head mới cần được xác nhận riêng.
+**Đánh giá kỹ thuật định tính:**
+- Source hardening + database regression: khoảng **9/10**.
+- Kết nối schema Supabase Cloud: **đã hoàn tất 001–016**.
+- Production operation readiness: **chưa đạt 10/10**.
+- Quyết định: **NO-GO cho dữ liệu chấm chính thức** cho đến khi hoàn tất tài khoản quản trị, deployment thật, browser E2E và diễn tập backup/restore.
 
-**Đánh giá kỹ thuật hiện tại (ước lượng):**
-- Source hardening + kiểm thử CI: **8.5/10**.
-- Sẵn sàng vận hành production: **chưa đạt 10/10**.
-- Quyết định hiện tại: **NO-GO cho dữ liệu thật** cho đến khi hoàn tất các gate ở mục 7.
-
-Điểm số là đánh giá kỹ thuật định tính theo bằng chứng repository/CI, không phải chứng nhận bảo mật, kiểm thử xâm nhập độc lập hay SLA.
-
----
-
-## 2. Phạm vi kiểm toán
-
-Đã rà soát các lớp sau:
-
-- React 19 / TypeScript / Vite / Tailwind / GSAP.
-- Supabase Auth và profile state machine.
-- PostgreSQL schema, migrations, triggers, constraints và RPC.
-- RLS, function ACL, `SECURITY DEFINER`, `search_path`.
-- Session lifecycle và rubric integrity.
-- Ballot submit, retry, idempotency, revision/void.
-- Offline Queue, IndexedDB, owner identity và recovery.
-- Supabase Realtime và PWA caching.
-- Private Storage policies và upload/delete flow.
-- CSV/XLSX/JSON export.
-- GitHub Actions: dependency install, typecheck, lint, unit, database regression, dual static builds và Pages deploy gate.
-
-Không thể kiểm tra cấu hình riêng tư bên trong Supabase Cloud, Cloudflare Pages hoặc GitHub Pages nếu tài khoản/project không được liên kết trong phiên này.
+Điểm là ước lượng theo bằng chứng hiện có, không phải chứng nhận bảo mật, kiểm thử xâm nhập độc lập hay SLA.
 
 ---
 
-## 3. Lỗ hổng và điểm yếu đã xử lý
+## 2. Trạng thái Supabase Cloud sau migration 016
 
-### 3.1 Database, RPC và tính toàn vẹn
+Project:
+- Name: `he thong cham diem luong van can`
+- Ref: `uiygresfbjlrytrhkcgi`
+- URL: `https://uiygresfbjlrytrhkcgi.supabase.co`
+- Region: Singapore (`ap-southeast-1`)
 
-**Đã xử lý trong migrations 0007–0014:**
+Migration history được xác nhận có đủ:
+- `202611300001` đến `202611300006`
+- `20261130163429` — production integrity guards
+- `20261130163839` — RLS recursion fix
+- `20261130164007` — ballot expected evaluator
+- `20261130164012` — RLS policy recursion guards
+- `20261130164019` — qualify pgcrypto digest
+- `20261130164026` — authoritative scoring capability
+- `20261130164032` — Realtime session members
+- `20261130164038` — private authorization helpers
+- `20261130164045` — attachment scope guard
+- `20261130164052` — disabled account destructive guards
 
-- Ngăn tạo phiên trực tiếp ở trạng thái OPEN/PUBLISHED; tạo phiên ở DRAFT trước.
-- Chỉ cho mở/công bố khi rubric hợp lệ đủ 100 điểm và settings tồn tại.
-- Lưu lịch sử idempotency độc lập và snapshot lịch sử revision ballot.
-- Tuần tự hóa submit trùng theo evaluator/session/group; khóa session/group theo thứ tự thống nhất để giảm race với lock/reassign.
-- Dùng SHA-256 payload hash phía database; gọi `extensions.digest` tường minh trong hàm có search path khóa.
-- Chuyển các trạng thái phiên theo state machine, có kiểm soát reopen và audit.
-- Bảo vệ thao tác void/delete bằng quyền và lịch sử.
-- Giữ profile disabled ở trạng thái nhận diện được nhưng chặn thao tác đặc quyền.
-- Sửa seed tạo session DRAFT → settings/members/rubric → OPEN (nếu cấu hình seed yêu cầu).
-- Seed chạy hai lần và kiểm tra số bản ghi mẫu trong CI.
+SQL verification sau migration 016:
+- `ballot_idempotency_keys` và `ballot_revision_history` tồn tại.
+- RLS bật trên toàn bộ bảng public; có 16 bảng public.
+- `submit_ballot_tx(uuid,uuid,jsonb,text,text,uuid)` tồn tại và được authenticated gọi.
+- RPC submit 5 tham số cũ không còn được authenticated gọi.
+- `can_submit_session_ballot(uuid)` tồn tại.
+- `private.guard_attachment_scope()`, `private.is_active_user()` và public invoker wrapper tồn tại.
+- Authenticated không thể đọc trực tiếp bảng revision history hoặc idempotency history.
 
-### 3.2 RLS và function security
-
-- Sửa vòng lặp đệ quy do policy `scoring_sessions` gọi helper quay lại chính bảng đó.
-- Tách membership khỏi class/session management predicate.
-- Gom các phép kiểm tra session visibility/publication qua helper có search path cố định và `row_security = off`.
-- Bổ sung RPC xác định quyền gửi phiếu ở server; frontend không còn tự suy đoán từ danh sách member chưa đầy đủ.
-- Migration 0014 chuyển helper `SECURITY DEFINER` nội bộ sang schema `private`, giữ wrapper `SECURITY INVOKER` trong `public`.
-- SQL regression kiểm tra RLS bật trên bảng public, không có policy FOR ALL quá rộng, audit log không có UPDATE/DELETE, anon không có EXECUTE trên hàm đặc quyền, và hàm `SECURITY DEFINER` trong `public/private` phải pin search_path.
-- SQL test đa danh tính kiểm tra Super Admin/Teacher/Judge/Group Member/Disabled và cách ly chéo lớp.
-
-### 3.3 Authentication và quyền gửi phiếu
-
-- Auth phân biệt INITIALIZING, PROFILE_LOADING, AUTHENTICATED, PROFILE_ERROR, DISABLED_ACCOUNT, SESSION_EXPIRED.
-- Profile cũ bị xóa khi đổi tài khoản; stale async request không ghi đè user mới.
-- Role guard yêu cầu profile khớp user ID và account active.
-- Submit RPC buộc expected evaluator ID khớp `auth.uid()`.
-- Server tự kiểm tra session OPEN, role/assignment, target group, rubric, self-scoring, bước điểm và total score.
-- UI dùng `can_submit_session_ballot` do PostgreSQL quyết định; Realtime membership invalidates lại capability query.
-
-### 3.4 Offline Queue và idempotency
-
-- Pending item có `ownerUserId`, `idempotencyKey`, `payloadHash` và trạng thái sync.
-- Queue không tự gửi item của tài khoản A khi user B đang đăng nhập.
-- Stable key được lưu với draft trước khi request mạng đi.
-- Khi timeout/response mơ hồ, queue giữ cùng key thay vì tạo key mới.
-- Sync kiểm tra owner identity và server tiếp tục validate expected evaluator ID.
-- Có phục hồi item SYNCING cũ, retry có giới hạn và giữ FAILED/CONFLICT để xử lý thủ công.
-- Có cross-tab lock/lease; server idempotency vẫn là lớp bảo vệ cuối.
-
-### 3.5 Export, PWA, CI
-
-- CSV formula sanitizer xử lý cả whitespace/BOM đứng trước `= + - @`; test giữ nguyên số âm dạng number.
-- Supabase requests dùng NetworkOnly trong PWA; không đưa private API responses vào runtime cache.
-- CI chạy Supabase local, migrations sạch, seed idempotency và RLS regression.
-- Build kiểm tra hai base path: Cloudflare `/`, GitHub Pages `/h-th-ng-ch-m-i-m/`.
-
----
-
-## 4. Các điểm còn yếu / cần nâng cấp
-
-### P1 — Cần xử lý hoặc xác minh trước khi production
-
-**P1-01 — Chưa có E2E browser automation đầy đủ.**  
-Unit test và SQL regression không chứng minh toàn bộ UI flow hoạt động trên trình duyệt. Cần Playwright hoặc công cụ tương đương cho admin setup → judge login → submit → realtime → export → offline/reconnect.
-
-**P1-02 — Chưa có kiểm thử concurrency đa connection thực sự.**  
-SQL regression xác minh invariant và các đường RPC tuần tự; chưa chứng minh bằng hai session PostgreSQL độc lập khi submit đua với lock/void, hoặc hai browser gửi cùng key/different payload.
-
-**P1-03 — Chưa diễn tập restore backup.**  
-Có hướng dẫn backup/rollback nhưng chưa có bằng chứng backup từ Supabase test project đã được restore và đối chiếu dữ liệu.
-
-**P1-04 — Chưa xác minh migration trên Supabase Cloud thật.**  
-CI chỉ dựng Supabase local sạch. Cần một test project riêng, kiểm tra migration history và chạy regression trên project đó trước production.
-
-**P1-05 — Chưa xác nhận deployment URL thật.**  
-Build tĩnh hai mục tiêu đã PASS. GitHub Pages từng trả HTTP 404 ở baseline do Pages chưa bật/cấu hình. Cloudflare Pages chưa có deployment URL được xác minh trong lần audit này.
-
-### P2 — Reliability / vận hành
-
-**P2-01 — Storage metadata và object là hai hệ thống không có distributed transaction.**  
-Upload Storage rồi insert metadata; delete object rồi delete row. Code có compensation/idempotent not-found handling, nhưng nếu compensation fail vẫn có thể tạo orphan file hoặc metadata không hoàn chỉnh. Cần reconciliation/cleanup admin có kiểm toán.
-
-**P2-02 — NPM dependency audit.**  
-Một log `npm ci` gần nhất ghi 4 moderate advisories. Chưa đủ dữ liệu trong báo cáo này để kết luận package nào bị ảnh hưởng hoặc có đường exploit runtime. Cần chạy `npm audit`, phân loại production/dev dependency và update có kiểm soát.
-
-**P2-03 — System diagnostics và runtime observability.**  
-Cần build version/commit SHA, structured event tracking và log correlation mà không ghi token/PII/score content không cần thiết.
-
-**P2-04 — Stale PWA assets sau deploy.**  
-Đã có static cache và NetworkOnly cho Supabase; vẫn cần E2E hard-refresh sau deployment phiên bản mới, update Service Worker, và xác minh draft không bị mất.
-
-**P2-05 — Attachment retention.**  
-Cần policy retention và công cụ dọn file mồ côi có kiểm duyệt, không xóa file chỉ dựa trên suy đoán.
-
----
-
-## 5. Phân loại rủi ro hiện tại
-
-| Hạng mục | Mức hiện tại | Ghi chú |
-|---|---|---|
-| Build / type safety | PASS | Có CI evidence |
-| Unit regression | PASS | Có CI evidence |
-| Migrations local 001–014 | PASS | Run 46453850110 |
-| Seed idempotency | PASS | Chạy hai lần, kiểm tra số lượng |
-| RLS / RPC regression | PASS | SQL suite hiện tại |
-| Auth identity handling | Đã harden | Còn cần browser E2E |
-| Offline owner/idempotency | Đã harden | Cần thử nhiều thiết bị thật |
-| Concurrency | Chưa đủ | Chưa có multi-connection stress |
-| Storage reconciliation | Chưa đủ | Cần orphan cleanup |
-| GitHub Pages live deploy | Chưa xác minh | Baseline từng trả 404 |
-| Cloudflare Pages live deploy | Chưa xác minh | Chưa có URL kiểm tra |
-| Supabase Cloud migration | Chưa xác minh | Chưa có project access |
-| Backup restore | Chưa xác minh | Chưa diễn tập |
-
----
-
-## 6. Đánh giá điểm
-
-| Nhóm | Điểm kỹ thuật ước lượng |
+**Số lượng dữ liệu tại thời điểm kiểm tra:**
+| Dữ liệu | Số lượng |
 |---|---:|
-| Frontend architecture / TypeScript | 8.8/10 |
-| Scoring business logic | 8.8/10 |
-| PostgreSQL schema / integrity | 9.0/10 |
-| RLS / RPC / function ACL | 9.0/10 |
-| Authentication / authorization UX | 8.5/10 |
-| Offline queue / idempotency | 8.5/10 |
-| Realtime / PWA | 8.2/10 |
-| CI / migrations / seed | 9.0/10 |
-| E2E / concurrency validation | 6.0/10 |
-| Deployment / operations evidence | 5.5/10 |
+| Auth users | 0 |
+| Profiles | 0 |
+| Classes | 0 |
+| Scoring sessions | 0 |
+| Ballots | 0 |
 
-**Source engineering estimate: 8.5/10.**  
-**Operational readiness estimate: 6.5/10.**
+Không có dữ liệu nghiệp vụ cũ bị ghi đè; project còn trống. Migration không tự tạo user, không seed lớp và không tự cấp Super Admin.
 
-Không lấy trung bình hai nhóm để tuyên bố hệ thống đủ điều kiện production.
+---
+
+## 3. Các cải tiến đã hoàn thành trên nhánh hardening
+
+### Database, RPC và integrity
+- Phiên chấm authenticated chỉ được tạo ở DRAFT.
+- Chỉ mở/công bố khi settings tồn tại và tổng rubric đúng 100.
+- Lịch sử idempotency key tách khỏi ballot hiện tại.
+- Snapshot giữ điểm từng tiêu chí, note và payload của revision trước.
+- Advisory locks tuần tự hóa request trùng key và request cùng evaluator/session/group.
+- Submit/void dùng thứ tự khóa session → ballot.
+- Group/session/ballot/attachment được kiểm tra cùng phạm vi lớp.
+- Tạo lớp và owner membership chuyển sang RPC transaction.
+- Submit RPC so khớp expected evaluator với `auth.uid()`.
+- State machine, void audit và disabled-account guards được tăng cường.
+
+### RLS, authorization và function security
+- Sửa recursion giữa policy session/member.
+- Sửa helper visibility và public-results checks để giảm truy vấn policy vòng lặp.
+- Helper SECURITY DEFINER nội bộ chuyển sang schema `private`; public wrapper là SECURITY INVOKER.
+- RPC capability xác định ở database người dùng có quyền gửi phiếu hay không.
+- Realtime theo dõi thay đổi session membership.
+- Các bảng lịch sử nội bộ RLS bật, không có policy đọc cho client và đã revoke SELECT.
+
+### Auth, offline queue và frontend
+- Auth phân biệt lỗi profile, account disabled và session expired.
+- Không reuse profile/role cũ khi chuyển tài khoản.
+- Pending submission lưu owner identity và stable idempotency key.
+- Queue recovery có cross-tab lease qua Web Locks/IndexedDB; fail closed nếu không lấy được khóa.
+- Retry có backoff và giới hạn đối với lỗi retryable.
+- Lỗi lưu/xóa draft cục bộ không bị nhầm thành submit cloud thất bại.
+- Hai build target Cloudflare và GitHub Pages đều được CI kiểm tra.
+
+### CI
+- Dependency audit có allowlist cụ thể cho hai upstream Workbox advisories đã xem xét; không cho High/Critical hoặc advisory chưa phân loại.
+- TypeScript, ESLint, unit tests và build hai base path.
+- Supabase local sạch, migrations 001–016.
+- Seed hai lần và xác minh không tạo duplicate.
+- RLS/integrity regression.
+- Concurrency regression dùng nhiều kết nối độc lập.
+
+---
+
+## 4. Security Advisor — các cảnh báo còn lại
+
+Sau khi áp dụng 016, Supabase Advisor vẫn ghi nhận:
+
+1. **8 cảnh báo hiệu năng `auth_rls_initplan`** trên policies của attachments, ballot_scores, ballots, classes, profiles và scoring_sessions. Đây là tối ưu query plan; nên bọc lời gọi auth phù hợp bằng `(select auth.uid())` / `(select auth.<function>())` hoặc helper tương ứng rồi đo lại query plan.
+2. **10 cảnh báo `authenticated_security_definer_function_executable`** cho các RPC nghiệp vụ có quyền authenticated như create class/session, submit, transition, import và update. Đây không tự động chứng minh lỗ hổng: các RPC này được thiết kế để client đã đăng nhập gọi, nhưng bắt buộc phải giữ guard server-side, input validation, pinned search_path, class/session scope và test quyền theo role.
+3. **2 INFO `rls_enabled_no_policy`** cho `ballot_idempotency_keys` và `ballot_revision_history`. Đây là thiết kế fail-closed có chủ đích: không tạo policy cho client, revoke quyền SELECT, chỉ trigger/RPC nội bộ thao tác. Không thêm policy đọc chỉ để xóa cảnh báo.
+
+Cần rà soát các RPC SECURITY DEFINER theo allowlist và chạy authorization tests cho từng role; không “fix” cảnh báo bằng cách mở quyền bảng hoặc bỏ guard.
+
+---
+
+## 5. Blockers còn lại
+
+### P0 — Trước khi có người dùng thật
+- **Chưa có Auth user/Super Admin.** Cần đăng ký tài khoản đầu tiên, sau đó bootstrap đúng email đó thành SUPER_ADMIN. Không đoán email và không cấp quyền qua client metadata.
+- **Chưa có production deployment URL được xác minh.** GitHub Pages baseline từng trả HTTP 404 do Pages chưa bật. PR hiện chỉ test, deploy step skip đúng thiết kế. Cloudflare Pages project/domain chưa được xác minh.
+- **Chưa thử luồng đăng ký/đăng nhập thật** và callback redirect URL cho domain cuối cùng.
+
+### P1 — Trước khi chấm điểm thật
+- Browser E2E: admin setup → phân công judge → submit → realtime → logout/account switch → offline/reconnect → export.
+- Supabase Auth redirect URL và Site URL cần cấu hình theo hosting domain cuối cùng.
+- Backup + restore rehearsal trên test project.
+- Upload/download/delete Storage thật; kiểm tra object path và metadata cùng lớp, cùng group/session.
+- Theo dõi Supabase Advisor sau tối ưu 8 RLS initplan warnings.
+- Security review độc lập cho 10 callable SECURITY DEFINER RPCs và các role tương ứng.
+
+### P2 — Vận hành lâu dài
+- Storage orphan reconciliation.
+- Version/commit SHA trong System Status.
+- PWA update/hard refresh qua nhiều phiên bản.
+- Runbook xử lý sự cố, backup retention, rollback/forward-fix.
+- Giám sát latency, RPC failures, Realtime reconnect và queue backlog mà không ghi PII/score payload thừa.
+
+---
+
+## 6. Trạng thái deployment
+
+| Hạng mục | Trạng thái |
+|---|---|
+| Supabase Cloud project | <span>ACTIVE_HEALTHY</span> |
+| Migrations Cloud 001–016 | PASS — đã áp dụng |
+| RLS enabled | PASS trên 16 bảng public |
+| CI frontend | PASS trên commit đã xác minh |
+| CI Supabase local / seed / RLS / concurrency | PASS trên commit đã xác minh |
+| Frontend production env trên nhánh hardening | Có URL + Publishable key đúng project |
+| PR #1 | DRAFT — chưa merge |
+| GitHub Pages live | Chưa xác minh; baseline từng HTTP 404 |
+| Cloudflare Pages live | Chưa xác minh |
+| Auth user / Super Admin | Chưa tạo |
+| Seed demo trên Cloud | Chưa chạy |
+| Backup/restore rehearsal | Chưa thực hiện |
 
 ---
 
 ## 7. Acceptance gates để đạt 10/10
 
-- [x] `npm ci`, TypeScript, ESLint, unit tests.
-- [x] Cloudflare và GitHub Pages build.
-- [x] Migrations 001–014 trên Supabase local sạch.
-- [x] Seed chạy 2 lần không tạo duplicate.
-- [x] SQL RLS/integrity suite hiện tại PASS.
-- [ ] E2E browser test trên hai tài khoản/two browser contexts.
-- [ ] Multi-connection concurrency tests: submit vs lock, submit vs void, duplicate idempotency.
-- [ ] Upload/download/delete + orphan recovery tests.
-- [ ] Supabase Cloud test project migration + regression.
-- [ ] Cloudflare Pages hoặc GitHub Pages live URL verified.
+- [x] Kết nối đúng Supabase Cloud project.
+- [x] Migration history Cloud 001–016 đầy đủ.
+- [x] SQL xác minh các bảng/RPC/guards chính.
+- [x] RLS bật trên toàn bộ bảng public.
+- [x] Frontend branch có URL + Publishable key; không chứa secret.
+- [x] CI frontend, migrations local, seed twice, RLS và concurrency regression PASS ở commit đã xác minh.
+- [ ] CI xanh lại trên head mới nhất sau khi đồng bộ tên migration.
+- [ ] Đăng ký user đầu tiên, bootstrap Super Admin và test login thật.
+- [ ] Chọn/bật GitHub Pages hoặc Cloudflare Pages và kiểm tra URL production thật.
+- [ ] Supabase Site URL/Redirect URLs khớp domain production.
+- [ ] Browser E2E hai tài khoản/browser contexts.
+- [ ] Upload/download/delete Storage E2E.
 - [ ] Backup + restore rehearsal.
-- [ ] Dependency audit được phân loại và xử lý.
+- [ ] Rà soát Security Advisor warnings và ghi nhận chấp nhận rủi ro.
 - [ ] Production runbook/rollback được duyệt.
 
-**Kết luận: chưa đạt 10/10. Không merge PR và không đưa dữ liệu chấm chính thức vào production cho đến khi hoàn tất các gate còn mở.**
+**Kết luận:** backend schema Supabase đã kết nối và áp migrations 001–016; source hardening có CI regression mạnh. Tuy nhiên hệ thống chưa có user/Super Admin và chưa có deployment URL thật. **Chưa đạt 10/10, chưa bật GO cho dữ liệu chấm chính thức.** PR #1 tiếp tục để draft cho tới khi hoàn tất các gate còn mở.

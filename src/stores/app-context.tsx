@@ -418,6 +418,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [authStatus, currentUserId, isOnline, pendingSubmissions, pushToast, syncPendingQueue]);
 
+  // A queue item can become eligible while this tab is backgrounded. Re-check
+  // immediately when the user returns instead of waiting for another network event.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      void syncPendingQueue().then((res) => {
+        if (res.synced > 0) {
+          pushToast('success', `Đã khôi phục và đồng bộ ${res.synced} phiếu chờ lên Supabase.`);
+        }
+      });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [pushToast, syncPendingQueue]);
+
   // Local Sandbox Mutations
   const persistSandbox = useCallback(async (next: SandboxStateRecord) => {
     const stamped = { ...next, updatedAt: new Date().toISOString() };

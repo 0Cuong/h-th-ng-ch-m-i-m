@@ -86,7 +86,23 @@ jobs:
         run: supabase db reset --no-seed
 
       - name: Run adversarial RLS and integrity regression suite
-        run: supabase db query --file supabase/tests/rls_verification.sql
+        shell: bash
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends postgresql-client
+          fi
+
+          DB_URL="$(supabase status --output env | sed -n 's/^DB_URL="\\([^"]*\\)"/\\1/p')"
+          if [ -z "$DB_URL" ]; then
+            echo "::error::Could not resolve the local Supabase DB_URL."
+            supabase status
+            exit 1
+          fi
+
+          # psql executes the complete multi-statement regression script in one
+          # transaction and stops immediately on the first SQL error.
+          psql "$DB_URL" --set ON_ERROR_STOP=1 --file supabase/tests/rls_verification.sql
 
       - name: Stop local Supabase stack
         if: always()

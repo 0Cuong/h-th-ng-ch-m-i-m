@@ -447,6 +447,7 @@ declare
   v_session public.scoring_sessions;
   v_settings public.session_settings;
   v_member public.session_members;
+  v_target_group public.groups;
   v_has_member boolean := false;
   v_existing public.ballots;
   v_ballot public.ballots;
@@ -553,10 +554,14 @@ begin
     raise exception 'VALIDATION_ERROR: Rubric phiên chấm phải có tổng điểm đúng 100 trước khi gửi phiếu.';
   end if;
 
-  if not exists (
-    select 1 from public.groups
-    where id = p_target_group_id and class_id = v_session.class_id
-  ) then
+  -- Lock the target row so moving a referenced group to another class
+  -- cannot race between validation and ballot insertion.
+  select * into v_target_group
+  from public.groups
+  where id = p_target_group_id
+  for share;
+
+  if not found or v_target_group.class_id is distinct from v_session.class_id then
     raise exception 'VALIDATION_ERROR: Nhóm được chấm không thuộc lớp của phiên này.';
   end if;
 

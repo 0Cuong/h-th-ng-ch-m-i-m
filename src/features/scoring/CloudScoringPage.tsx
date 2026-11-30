@@ -143,30 +143,34 @@ export const CloudScoringPage: React.FC = () => {
     if (!bundle || !effectiveTargetGroupId) return;
     let active = true;
 
-    void loadDraft(draftKey).then((saved) => {
-      if (!active) return;
-      if (saved) {
-        setScores(saved.scores);
-        setNote(saved.note);
-        return;
-      }
-      const existing = (ballotsQuery.data ?? []).find(
-        (b) =>
-          b.evaluator_id === profile?.id &&
-          b.target_group_id === effectiveTargetGroupId &&
-          b.status !== 'VOIDED' &&
-          !b.voided_at,
-      );
-      if (existing) {
-        setScores(existing.scores);
-        setNote(existing.note);
-      } else {
-        const defaults: Record<string, number> = {};
-        for (const c of bundle.criteria) defaults[c.id] = c.default_score;
-        setScores(defaults);
-        setNote('');
-      }
-    });
+    void loadDraft(draftKey)
+      .then((saved) => {
+        if (!active) return;
+        if (saved) {
+          setScores(saved.scores);
+          setNote(saved.note);
+          return;
+        }
+        const existing = (ballotsQuery.data ?? []).find(
+          (b) =>
+            b.evaluator_id === profile?.id &&
+            b.target_group_id === effectiveTargetGroupId &&
+            b.status !== 'VOIDED' &&
+            !b.voided_at,
+        );
+        if (existing) {
+          setScores(existing.scores);
+          setNote(existing.note);
+        } else {
+          const defaults: Record<string, number> = {};
+          for (const c of bundle.criteria) defaults[c.id] = c.default_score;
+          setScores(defaults);
+          setNote('');
+        }
+      })
+      .catch((err) => {
+        if (active) setServerError(`Không thể khôi phục bản nháp cục bộ: ${classifyError(err).userMessage}`);
+      });
 
     return () => {
       active = false;
@@ -184,6 +188,8 @@ export const CloudScoringPage: React.FC = () => {
         scores,
         note,
         updatedAt: new Date().toISOString(),
+      }).catch((err) => {
+        setServerError(`Không thể lưu bản nháp vào thiết bị: ${classifyError(err).userMessage}`);
       });
     }, 350);
     return () => clearTimeout(timer);
@@ -328,11 +334,21 @@ export const CloudScoringPage: React.FC = () => {
         note,
         idempotencyKey,
       });
-      await deleteDraft(draftKey);
       markSyncedNow();
       await queryClient.invalidateQueries({ queryKey: ['ballots', bundle.session.id] });
       setConfirmOpen(false);
-      pushToast('success', `Đã đồng bộ phiếu chấm lên Supabase cho ${currentGroup.name}.`);
+      try {
+        await deleteDraft(draftKey);
+        pushToast('success', `Đã đồng bộ phiếu chấm lên Supabase cho ${currentGroup.name}.`);
+      } catch (cleanupError) {
+        // The server already committed this idempotency key. A local cleanup
+        // failure must not be reported as a failed submission or enqueue a new key.
+        pushToast(
+          'warning',
+          `Phiếu của ${currentGroup.name} đã được máy chủ xác nhận, nhưng bản nháp cục bộ chưa xóa được. Hãy kiểm tra lịch sử trước khi thao tác lại.`,
+        );
+        classifyError(cleanupError);
+      }
     } catch (err) {
       const classified = classifyError(err);
       setServerError(classified.userMessage);

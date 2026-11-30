@@ -278,14 +278,10 @@ begin
     raise exception 'PRIVACY FAILURE: Teacher B read a profile outside managed classes!';
   end if;
 
-  v_blocked := false;
-  begin
-    perform * from public.find_active_profile_by_email(v_class_a, 'verify_ta@example.test');
-  exception when others then
-    v_blocked := true;
-  end;
-  if not v_blocked then
-    raise exception 'PRIVACY FAILURE: Teacher B used email lookup outside managed class scope!';
+  if to_regprocedure('public.find_active_profile_by_email(text)') is not null
+     or to_regprocedure('public.find_active_profile_by_email(uuid,text)') is not null
+  then
+    raise exception 'PRIVACY FAILURE: legacy exact-email profile lookup RPC is still exposed!';
   end if;
 
   -- Test F: Self privilege escalation blocked

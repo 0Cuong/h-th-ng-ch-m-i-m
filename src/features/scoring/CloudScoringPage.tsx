@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -20,6 +20,7 @@ import {
 } from '@/lib/analytics/scoring';
 import { canSubmitCloudBallot } from '@/lib/auth/capabilities';
 import { deleteDraft, loadDraft, saveDraft } from '@/lib/storage/indexeddb';
+import { computeBallotPayloadHash } from '@/lib/storage/offline-queue';
 import { subscribeToSessionRealtime } from '@/lib/supabase/realtime';
 import { classifyError } from '@/lib/utils/errors';
 import { createIdempotencyKey } from '@/lib/utils/retry';
@@ -93,6 +94,7 @@ export const CloudScoringPage: React.FC = () => {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const draftSaveSequenceRef = useRef(0);
 
   const bundle = bundleQuery.data;
   const myMember = useMemo(
@@ -177,19 +179,36 @@ export const CloudScoringPage: React.FC = () => {
     };
   }, [ballotsQuery.data, bundle, draftKey, effectiveTargetGroupId, profile?.id]);
 
-  // Auto-save draft locally
+  // Auto-save payload and preserve a stable idempotency key while the payload is unchanged.
+  // This lets a reload after an ambiguous network result safely replay the same request.
   useEffect(() => {
     if (!bundle || !effectiveTargetGroupId || Object.keys(scores).length === 0) return;
+    const sequence = ++draftSaveSequenceRef.current;
     const timer = setTimeout(() => {
-      void saveDraft({
-        key: draftKey,
-        sessionId: activeSessionId,
-        targetGroupId: effectiveTargetGroupId,
-        scores,
-        note,
-        updatedAt: new Date().toISOString(),
-      }).catch((err) => {
-        setServerError(`Không thể lưu bản nháp vào thiết bị: ${classifyError(err).userMessage}`);
+      void (async () => {
+        const payloadHash = computeBallotPayloadHash({
+          sessionId: activeSessionId,
+          targetGroupId: effectiveTargetGroupId,
+          scores,
+          note,
+        });
+        const previous = await loadDraft(draftKey).catch(() => undefined);
+        if (sequence !== draftSaveSequenceRef.current) return;
+        await saveDraft({
+          key: draftKey,
+          sessionId: activeSessionId,
+          targetGroupId: effectiveTargetGroupId,
+          scores,
+          note,
+          idempotencyKey:
+            previous?.payloadHash === payloadHash ? previous.idempotencyKey : undefined,
+          payloadHash,
+          updatedAt: new Date().toISOString(),
+        });
+      })().catch((err) => {
+        if (sequence === draftSaveSequenceRef.current) {
+          setServerError(`Không thể lưu bản nháp vào thiết bị: ${classifyError(err).userMessage}`);
+        }
       });
     }, 350);
     return () => clearTimeout(timer);
@@ -300,7 +319,41 @@ export const CloudScoringPage: React.FC = () => {
     setServerError(null);
     setSubmitting(true);
 
-    const idempotencyKey = createIdempotencyKey('ballot');
+    const payloadHash = computeBallotPayloadHash({
+      sessionId: bundle.session.id,
+      targetGroupId: effectiveTargetGroupId,
+      scores,
+      note,
+    });
+    let idempotencyKey: string;
+    try {
+      const previous = await loadDraft(draftKey);
+      idempotencyKey =
+        previous?.payloadHash === payloadHash && previous.idempotencyKey
+          ? previous.idempotencyKey
+          : createIdempotencyKey('ballot');
+
+      // Persist the key before the network request. A page reload after a server
+      // commit but before its response can then replay exactly the same request.
+      await saveDraft({
+        key: draftKey,
+        sessionId: bundle.session.id,
+        targetGroupId: effectiveTargetGroupId,
+        scores,
+        note,
+        idempotencyKey,
+        payloadHash,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (storageErr) {
+      pushToast(
+        'error',
+        `Không thể lưu an toàn khóa gửi phiếu trên thiết bị: ${classifyError(storageErr).userMessage}. Chưa gửi dữ liệu lên máy chủ.`,
+      );
+      setSubmitting(false);
+      setConfirmOpen(false);
+      return;
+    }
 
     if (!isOnline) {
       try {
@@ -333,6 +386,7 @@ export const CloudScoringPage: React.FC = () => {
         scores,
         note,
         idempotencyKey,
+        expectedEvaluatorId: profile.id,
       });
       markSyncedNow();
       await queryClient.invalidateQueries({ queryKey: ['ballots', bundle.session.id] });
@@ -352,16 +406,23 @@ export const CloudScoringPage: React.FC = () => {
       const classified = classifyError(err);
       setServerError(classified.userMessage);
       if (classified.code === 'NETWORK_ERROR' || classified.code === 'TIMEOUT_ERROR') {
-        await enqueueOfflineBallot({
-          sessionId: bundle.session.id,
-          targetGroupId: effectiveTargetGroupId,
-          targetGroupName: currentGroup.name,
-          scores,
-          note,
-          idempotencyKey,
-          draftKey,
-        });
-        pushToast('warning', 'Lỗi kết nối / hết thời gian chờ — Phiếu đã vào hàng đợi đồng bộ lại với cùng khóa idempotency.');
+        try {
+          await enqueueOfflineBallot({
+            sessionId: bundle.session.id,
+            targetGroupId: effectiveTargetGroupId,
+            targetGroupName: currentGroup.name,
+            scores,
+            note,
+            idempotencyKey,
+            draftKey,
+          });
+          setServerError(null);
+          pushToast('warning', 'Lỗi kết nối / hết thời gian chờ — Phiếu đã vào hàng đợi đồng bộ lại với cùng khóa idempotency.');
+        } catch (queueErr) {
+          const queueError = classifyError(queueErr);
+          setServerError(queueError.userMessage);
+          pushToast('error', `Không lưu được phiếu chờ trên thiết bị: ${queueError.userMessage}`);
+        }
       } else {
         pushToast('error', classified.userMessage);
       }

@@ -4,6 +4,7 @@ import { logStructuredError } from '@/lib/utils/errors';
 
 interface Props {
   children: ReactNode;
+  variant?: 'app' | 'page';
 }
 
 interface State {
@@ -33,21 +34,32 @@ export class AppErrorBoundary extends Component<Props, State> {
 
   private handleReset = (): void => {
     this.setState({ hasError: false, errorMessage: '' });
-    window.location.hash = '#/';
-    window.location.reload();
+    if (this.props.variant !== 'page') {
+      window.location.hash = '#/';
+      window.location.reload();
+    }
   };
 
   public render(): ReactNode {
     if (this.state.hasError) {
+      const isPage = this.props.variant === 'page';
       return (
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
+        <div
+          className={
+            isPage
+              ? 'py-8 flex items-center justify-center'
+              : 'min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6'
+          }
+        >
           <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
             <div className="flex items-center gap-3 text-red-700 dark:text-red-400">
               <AlertTriangle className="w-6 h-6 shrink-0" />
-              <h1 className="text-lg font-bold">Đã xảy ra sự cố ứng dụng</h1>
+              <h1 className="text-lg font-bold">
+                {isPage ? 'Trang này gặp sự cố hiển thị' : 'Đã xảy ra sự cố ứng dụng'}
+              </h1>
             </div>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Hệ thống đã chặn lỗi để tránh màn hình trắng. Các bản nháp đang chấm trong IndexedDB vẫn được giữ nguyên.
+              Hệ thống đã chặn lỗi để tránh màn hình trắng. Các bản nháp và hàng đợi trong IndexedDB vẫn được giữ nguyên.
             </p>
             <div className="p-3 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono text-xs text-slate-700 dark:text-slate-300 break-words">
               {this.state.errorMessage}
@@ -59,7 +71,7 @@ export class AppErrorBoundary extends Component<Props, State> {
                 className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-700 hover:bg-red-600 text-white text-sm font-semibold transition-colors"
               >
                 <RefreshCw className="w-4 h-4" />
-                Tải lại ứng dụng
+                {isPage ? 'Thử lại trang' : 'Tải lại ứng dụng'}
               </button>
               <a
                 href="#/"

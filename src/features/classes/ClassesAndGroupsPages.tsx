@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import {
@@ -287,6 +287,8 @@ export const ClassDetailsPage: React.FC = () => {
   const canManage = hasRole(['SUPER_ADMIN', 'ADMIN', 'TEACHER']);
 
   const [selectedUserId, setSelectedUserId] = useState('');
+  const [memberEmailQuery, setMemberEmailQuery] = useState('');
+  const [lookingUpEmail, setLookingUpEmail] = useState(false);
   const [selectedRole, setSelectedRole] = useState<ClassMemberRole>('STUDENT');
   const [removeTarget, setRemoveTarget] = useState<string | null>(null);
 
@@ -479,39 +481,73 @@ export const ClassDetailsPage: React.FC = () => {
         <h2 className="text-base font-bold">Thành viên lớp ({membersQuery.data?.length ?? 0})</h2>
 
         {canManage && (
-          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-            <select
-              value={selectedUserId}
-              onChange={(e) => setSelectedUserId(e.target.value)}
-              aria-label="Chọn tài khoản thêm vào lớp"
-              className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-            >
-              <option value="">-- Chọn người dùng --</option>
-              {(profilesQuery.data ?? []).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.full_name} ({p.email} · {ROLE_LABELS[p.system_role]})
-                </option>
-              ))}
-            </select>
-            <select
-              value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value as ClassMemberRole)}
-              aria-label="Vai trò trong lớp"
-              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-            >
-              <option value="TEACHER">TEACHER (Giáo viên)</option>
-              <option value="ASSISTANT">ASSISTANT (Trợ giảng)</option>
-              <option value="STUDENT">STUDENT (Học sinh)</option>
-            </select>
-            <button
-              type="button"
-              disabled={!selectedUserId || addMemberMutation.isPending}
-              onClick={() => addMemberMutation.mutate()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-red-700 text-white text-xs font-semibold disabled:opacity-50"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              Thêm / Cập nhật
-            </button>
+          <div className="space-y-2.5 pt-1">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="email"
+                value={memberEmailQuery}
+                onChange={(e) => setMemberEmailQuery(e.target.value)}
+                placeholder="Tìm nhanh thành viên theo email chính xác..."
+                className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+              <button
+                type="button"
+                disabled={!memberEmailQuery.trim() || lookingUpEmail}
+                onClick={async () => {
+                  setLookingUpEmail(true);
+                  try {
+                    const found = await supabaseApi.findActiveProfileByEmail(memberEmailQuery.trim());
+                    if (!found) {
+                      pushToast('warning', 'Không tìm thấy tài khoản đang hoạt động với email này.');
+                    } else {
+                      setSelectedUserId(found.id);
+                      pushToast('success', `Đã chọn ${found.full_name}.`);
+                    }
+                  } catch (err) {
+                    pushToast('error', logStructuredError('ClassDetails.lookupEmail', err).userMessage);
+                  } finally {
+                    setLookingUpEmail(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                {lookingUpEmail ? 'Đang tìm...' : 'Tìm theo Email'}
+              </button>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <select
+                value={selectedUserId}
+                onChange={(e) => setSelectedUserId(e.target.value)}
+                aria-label="Chọn tài khoản thêm vào lớp"
+                className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="">-- Chọn người dùng --</option>
+                {(profilesQuery.data ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.full_name} ({p.email} · {ROLE_LABELS[p.system_role]})
+                  </option>
+                ))}
+              </select>
+              <select
+                value={selectedRole}
+                onChange={(e) => setSelectedRole(e.target.value as ClassMemberRole)}
+                aria-label="Vai trò trong lớp"
+                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="TEACHER">TEACHER (Giáo viên)</option>
+                <option value="ASSISTANT">ASSISTANT (Trợ giảng)</option>
+                <option value="STUDENT">STUDENT (Học sinh)</option>
+              </select>
+              <button
+                type="button"
+                disabled={!selectedUserId || addMemberMutation.isPending}
+                onClick={() => addMemberMutation.mutate()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-red-700 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Thêm / Cập nhật
+              </button>
+            </div>
           </div>
         )}
 
@@ -570,12 +606,14 @@ export const ClassDetailsPage: React.FC = () => {
 
 export const GroupsPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
   const { status: authStatus, hasRole } = useAuth();
   const { sandbox, updateSandboxGroups, pushToast } = useApp();
 
   const isCloud = APP_CONFIG.isSupabaseConfigured && authStatus === 'AUTHENTICATED';
   const canEditCloud = isCloud && hasRole(['SUPER_ADMIN', 'ADMIN', 'TEACHER']);
 
+  const queryClassId = searchParams.get('classId') ?? '';
   const [selectedClassId, setSelectedClassId] = useState('');
   const [editingGroup, setEditingGroup] = useState<GroupEntity | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -583,13 +621,13 @@ export const GroupsPage: React.FC = () => {
 
   const classesQuery = useQuery({
     queryKey: ['classes'],
-    queryFn: () => supabaseApi.listClasses(),
+    queryFn: ({ signal }) => supabaseApi.listClasses(signal),
     enabled: isCloud,
   });
 
   const activeClassId = useMemo(
-    () => selectedClassId || classesQuery.data?.[0]?.id || '',
-    [classesQuery.data, selectedClassId],
+    () => selectedClassId || queryClassId || classesQuery.data?.[0]?.id || '',
+    [classesQuery.data, queryClassId, selectedClassId],
   );
 
   const cloudGroupsQuery = useQuery({
@@ -893,7 +931,7 @@ export const GroupsPage: React.FC = () => {
 
               <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
                 <Link
-                  to={`/groups/${g.id}`}
+                  to={isCloud ? `/groups/${g.id}?classId=${g.class_id}` : `/groups/${g.id}`}
                   className="font-semibold text-red-700 dark:text-red-400 hover:underline"
                 >
                   Chi tiết nhóm
@@ -942,26 +980,46 @@ export const GroupsPage: React.FC = () => {
 
 export const GroupDetailsPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
+  const queryClassId = searchParams.get('classId') ?? '';
   const { sandbox } = useApp();
   const { status: authStatus } = useAuth();
   const isCloud = APP_CONFIG.isSupabaseConfigured && authStatus === 'AUTHENTICATED';
 
   const classesQuery = useQuery({
     queryKey: ['classes'],
-    queryFn: () => supabaseApi.listClasses(),
-    enabled: isCloud,
+    queryFn: ({ signal }) => supabaseApi.listClasses(signal),
+    enabled: isCloud && !queryClassId,
   });
 
-  const firstClassId = classesQuery.data?.[0]?.id ?? '';
-  const groupsQuery = useQuery({
-    queryKey: ['groups', firstClassId],
-    queryFn: () => supabaseApi.listGroupsByClass(firstClassId),
-    enabled: isCloud && Boolean(firstClassId),
+  const targetClassIds = useMemo(() => {
+    if (queryClassId) return [queryClassId];
+    return (classesQuery.data ?? []).map((c) => c.id);
+  }, [classesQuery.data, queryClassId]);
+
+  const groupQueries = useQueries({
+    queries: targetClassIds.map((cid) => ({
+      queryKey: ['groups', cid],
+      queryFn: ({ signal }: { signal: AbortSignal }) => supabaseApi.listGroupsByClass(cid, signal),
+      enabled: isCloud && Boolean(cid),
+    })),
   });
 
-  const group = isCloud
-    ? (groupsQuery.data ?? []).find((g) => g.id === id)
-    : sandbox.groups.find((g) => g.id === id);
+  const isLoadingCloud =
+    isCloud && (classesQuery.isLoading || groupQueries.some((q) => q.isLoading));
+
+  const group = useMemo(() => {
+    if (!isCloud) return sandbox.groups.find((g) => g.id === id);
+    for (const q of groupQueries) {
+      const match = (q.data ?? []).find((g) => g.id === id);
+      if (match) return match;
+    }
+    return undefined;
+  }, [groupQueries, id, isCloud, sandbox.groups]);
+
+  if (isLoadingCloud) {
+    return <SkeletonBlock rows={4} />;
+  }
 
   if (!group) {
     return (

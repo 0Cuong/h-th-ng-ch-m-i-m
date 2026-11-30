@@ -1,27 +1,60 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeBallotPayloadHash,
   createPendingSubmission,
+  isItemOwnedByUser,
+  isSyncableQueueItem,
   shouldRetainPendingItem,
   transitionSyncState,
 } from './offline-queue';
 import { computeBackoffDelay, createIdempotencyKey } from '../utils/retry';
 
-test('offline queue creates unique idempotency keys and preserves failed/conflict drafts', () => {
+test('offline queue creates unique idempotency keys, deterministic payloadHash, and preserves non-synced states', () => {
   const k1 = createIdempotencyKey('ballot');
   const k2 = createIdempotencyKey('ballot');
   assert.notEqual(k1, k2);
 
+  const hashA = computeBallotPayloadHash({
+    sessionId: 'sess-1',
+    targetGroupId: 'G1',
+    scores: { tc2: 24, tc1: 28 },
+    note: '  Offline test  ',
+  });
+  const hashB = computeBallotPayloadHash({
+    sessionId: 'sess-1',
+    targetGroupId: 'G1',
+    scores: { tc1: 28, tc2: 24 },
+    note: 'Offline test',
+  });
+  assert.equal(hashA, hashB);
+
   const item = createPendingSubmission({
+    ownerUserId: 'user-a',
     sessionId: 'sess-1',
     targetGroupId: 'G1',
     targetGroupName: 'Nhóm 1',
     scores: { tc1: 28, tc2: 24, tc3: 12, tc4: 8, tc5: 8 },
     note: 'Offline test',
+    idempotencyKey: 'fixed-idem-1',
   });
 
+  assert.equal(item.idempotencyKey, 'fixed-idem-1');
+  assert.equal(item.ownerUserId, 'user-a');
   assert.equal(item.syncState, 'PENDING_SYNC');
   assert.equal(shouldRetainPendingItem(item), true);
+  assert.equal(isItemOwnedByUser(item, 'user-a'), true);
+  assert.equal(isItemOwnedByUser(item, 'user-b'), false);
+  assert.equal(isSyncableQueueItem(item, 'user-a'), true);
+  assert.equal(isSyncableQueueItem(item, 'user-b'), false);
+
+  const syncing = transitionSyncState(item, 'SYNCING');
+  assert.equal(syncing.attempts, 0);
+  assert.equal(isSyncableQueueItem(syncing, 'user-a'), false);
+
+  const authReq = transitionSyncState(syncing, 'AUTH_REQUIRED', 'Session expired');
+  assert.equal(authReq.attempts, 0);
+  assert.equal(isSyncableQueueItem(authReq, 'user-a'), true);
 
   const failed = transitionSyncState(item, 'FAILED', 'Network timeout');
   assert.equal(failed.attempts, 1);
@@ -31,6 +64,7 @@ test('offline queue creates unique idempotency keys and preserves failed/conflic
   const conflict = transitionSyncState(failed, 'CONFLICT', 'Phiếu đã tồn tại trên server');
   assert.equal(conflict.attempts, 2);
   assert.equal(shouldRetainPendingItem(conflict), true);
+  assert.equal(isSyncableQueueItem(conflict, 'user-a'), false);
 
   const synced = transitionSyncState(item, 'SYNCED');
   assert.equal(shouldRetainPendingItem(synced), false);

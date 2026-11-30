@@ -12,14 +12,16 @@ export type SessionStatus = 'DRAFT' | 'OPEN' | 'LOCKED' | 'PUBLISHED' | 'ARCHIVE
 
 export type SessionMemberRole = 'TEACHER' | 'JUDGE' | 'GROUP_MEMBER' | 'VIEWER';
 
-export type BallotStatus = 'DRAFT' | 'SUBMITTED' | 'LOCKED';
+export type BallotStatus = 'DRAFT' | 'SUBMITTED' | 'LOCKED' | 'VOIDED';
 
 export type SyncState =
   | 'LOCAL_DRAFT'
   | 'PENDING_SYNC'
+  | 'SYNCING'
   | 'SYNCED'
   | 'FAILED'
-  | 'CONFLICT';
+  | 'CONFLICT'
+  | 'AUTH_REQUIRED';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -32,9 +34,11 @@ export type RealtimeConnectionState =
 
 export type AppErrorCode =
   | 'NETWORK_ERROR'
+  | 'TIMEOUT_ERROR'
   | 'AUTH_ERROR'
   | 'PERMISSION_ERROR'
   | 'VALIDATION_ERROR'
+  | 'CONFLICT'
   | 'DATABASE_ERROR'
   | 'RATE_LIMIT_ERROR'
   | 'STORAGE_ERROR'
@@ -104,6 +108,7 @@ export interface SessionSettings {
   allow_public_results: boolean;
   scoring_increment: number;
   rounding_precision: number;
+  config_version?: number;
 }
 
 export interface ScoringSession {
@@ -170,6 +175,7 @@ export interface BallotRecord {
   legacy_source_id: string | null;
   revision: number;
   submitted_at: string;
+  voided_at?: string | null;
   scores: Record<string, number>;
 }
 
@@ -209,6 +215,8 @@ export interface AuditLogEntry {
   action: string;
   entity_type: string;
   entity_id: string;
+  class_id?: string | null;
+  session_id?: string | null;
   metadata: Record<string, unknown>;
   created_at: string;
 }
@@ -239,7 +247,9 @@ export interface OfflineDraft {
 
 export interface PendingSubmission {
   id: string;
+  ownerUserId: string;
   idempotencyKey: string;
+  payloadHash: string;
   sessionId: string;
   targetGroupId: string;
   targetGroupName: string;

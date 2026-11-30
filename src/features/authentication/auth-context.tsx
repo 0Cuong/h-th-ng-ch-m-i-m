@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -15,11 +16,15 @@ import type { Profile, SystemRole } from '@/types/domain';
 import type { Session, User } from '@supabase/supabase-js';
 
 export type AuthStatus =
+  | 'INITIALIZING'
   | 'UNCONFIGURED'
-  | 'LOADING'
-  | 'AUTHENTICATED'
   | 'UNAUTHENTICATED'
-  | 'DISABLED_ACCOUNT';
+  | 'AUTHENTICATING'
+  | 'PROFILE_LOADING'
+  | 'AUTHENTICATED'
+  | 'PROFILE_ERROR'
+  | 'DISABLED_ACCOUNT'
+  | 'SESSION_EXPIRED';
 
 interface AuthContextValue {
   status: AuthStatus;
@@ -39,41 +44,78 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [status, setStatus] = useState<AuthStatus>(
-    APP_CONFIG.isSupabaseConfigured ? 'LOADING' : 'UNCONFIGURED',
+    APP_CONFIG.isSupabaseConfigured ? 'INITIALIZING' : 'UNCONFIGURED',
   );
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const loadProfileForSession = useCallback(async (nextSession: Session | null) => {
-    if (!nextSession?.user) {
-      setSession(null);
-      setProfile(null);
-      setStatus(APP_CONFIG.isSupabaseConfigured ? 'UNAUTHENTICATED' : 'UNCONFIGURED');
-      return;
-    }
+  const activeUserIdRef = useRef<string | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
-    setSession(nextSession);
-    try {
-      const prof = await supabaseApi.fetchProfile(nextSession.user.id);
-      if (prof && !prof.is_active) {
-        const client = getSupabaseClient();
-        await client?.auth.signOut();
+  const loadProfileForSession = useCallback(
+    async (
+      nextSession: Session | null,
+      options: { wasAuthenticated?: boolean; event?: string } = {},
+    ) => {
+      const seq = ++requestSeqRef.current;
+
+      if (!nextSession?.user) {
+        activeUserIdRef.current = null;
         setSession(null);
         setProfile(null);
-        setAuthError('Tài khoản của bạn đã bị quản trị viên vô hiệu hóa.');
-        setStatus('DISABLED_ACCOUNT');
+        if (!APP_CONFIG.isSupabaseConfigured) {
+          setStatus('UNCONFIGURED');
+          return;
+        }
+        if (options.wasAuthenticated && options.event !== 'SIGNED_OUT') {
+          setAuthError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+          setStatus('SESSION_EXPIRED');
+        } else {
+          setStatus((prev) => (prev === 'DISABLED_ACCOUNT' ? 'DISABLED_ACCOUNT' : 'UNAUTHENTICATED'));
+        }
         return;
       }
-      setProfile(prof);
-      setAuthError(null);
-      setStatus('AUTHENTICATED');
-    } catch (err) {
-      const classified = logStructuredError('AuthProvider.loadProfile', err);
-      setAuthError(classified.userMessage);
-      setStatus('AUTHENTICATED');
-    }
-  }, []);
+
+      activeUserIdRef.current = nextSession.user.id;
+      setSession(nextSession);
+      setStatus((prev) => (prev === 'AUTHENTICATED' && profile?.id === nextSession.user.id ? 'AUTHENTICATED' : 'PROFILE_LOADING'));
+
+      try {
+        const prof = await supabaseApi.fetchProfile(nextSession.user.id);
+        if (seq !== requestSeqRef.current) return;
+
+        if (!prof) {
+          setProfile(null);
+          setAuthError('Không tìm thấy hồ sơ người dùng trên hệ thống.');
+          setStatus('PROFILE_ERROR');
+          return;
+        }
+
+        if (!prof.is_active) {
+          const client = getSupabaseClient();
+          await client?.auth.signOut();
+          if (seq !== requestSeqRef.current) return;
+          activeUserIdRef.current = null;
+          setSession(null);
+          setProfile(null);
+          setAuthError('Tài khoản của bạn đã bị quản trị viên vô hiệu hóa.');
+          setStatus('DISABLED_ACCOUNT');
+          return;
+        }
+
+        setProfile(prof);
+        setAuthError(null);
+        setStatus('AUTHENTICATED');
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return;
+        const classified = logStructuredError('AuthProvider.loadProfile', err);
+        setAuthError(classified.userMessage);
+        setStatus(classified.code === 'AUTH_ERROR' ? 'SESSION_EXPIRED' : 'PROFILE_ERROR');
+      }
+    },
+    [profile?.id],
+  );
 
   useEffect(() => {
     const client = getSupabaseClient();
@@ -100,19 +142,27 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setStatus('UNAUTHENTICATED');
       });
 
-    const { data: subscription } = client.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: subscription } = client.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return;
-      void loadProfileForSession(nextSession);
+      const hadUser = Boolean(activeUserIdRef.current);
+      if (event === 'TOKEN_REFRESHED' && nextSession?.user?.id === activeUserIdRef.current) {
+        setSession(nextSession);
+        return;
+      }
+      void loadProfileForSession(nextSession, { wasAuthenticated: hadUser, event });
     });
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void client.auth.getSession().then(({ data }) => {
-          if (active && data.session?.user?.id !== session?.user?.id) {
-            void loadProfileForSession(data.session);
-          }
-        });
-      }
+      if (document.visibilityState !== 'visible') return;
+      void client.auth.getSession().then(({ data }) => {
+        if (!active) return;
+        const nextId = data.session?.user?.id ?? null;
+        if (nextId !== activeUserIdRef.current) {
+          void loadProfileForSession(data.session, {
+            wasAuthenticated: Boolean(activeUserIdRef.current),
+          });
+        }
+      });
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
@@ -121,39 +171,58 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       subscription.subscription.unsubscribe();
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [loadProfileForSession, session?.user?.id]);
-
-  const signIn = useCallback(async (email: string, password: string) => {
-    const client = getSupabaseClient();
-    if (!client) {
-      throw new Error('Supabase chưa được cấu hình trong biến môi trường.');
-    }
-    setAuthError(null);
-    const { data, error } = await client.auth.signInWithPassword({ email, password });
-    if (error) throw logStructuredError('signIn', error);
-    await loadProfileForSession(data.session);
   }, [loadProfileForSession]);
 
-  const signUp = useCallback(async (fullName: string, email: string, password: string) => {
-    const client = getSupabaseClient();
-    if (!client) {
-      throw new Error('Supabase chưa được cấu hình trong biến môi trường.');
-    }
-    setAuthError(null);
-    const { data, error } = await client.auth.signUp({
-      email,
-      password,
-      options: {
-        data: { full_name: fullName },
-      },
-    });
-    if (error) throw logStructuredError('signUp', error);
-    if (data.session) {
-      await loadProfileForSession(data.session);
-      return { needsEmailConfirm: false };
-    }
-    return { needsEmailConfirm: true };
-  }, [loadProfileForSession]);
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      const client = getSupabaseClient();
+      if (!client) {
+        throw new Error('Supabase chưa được cấu hình trong biến môi trường.');
+      }
+      setAuthError(null);
+      setStatus('AUTHENTICATING');
+      try {
+        const { data, error } = await client.auth.signInWithPassword({ email, password });
+        if (error) throw logStructuredError('signIn', error);
+        await loadProfileForSession(data.session);
+      } catch (err) {
+        setStatus((prev) => (prev === 'DISABLED_ACCOUNT' ? 'DISABLED_ACCOUNT' : 'UNAUTHENTICATED'));
+        throw err;
+      }
+    },
+    [loadProfileForSession],
+  );
+
+  const signUp = useCallback(
+    async (fullName: string, email: string, password: string) => {
+      const client = getSupabaseClient();
+      if (!client) {
+        throw new Error('Supabase chưa được cấu hình trong biến môi trường.');
+      }
+      setAuthError(null);
+      setStatus('AUTHENTICATING');
+      try {
+        const { data, error } = await client.auth.signUp({
+          email,
+          password,
+          options: {
+            data: { full_name: fullName },
+          },
+        });
+        if (error) throw logStructuredError('signUp', error);
+        if (data.session) {
+          await loadProfileForSession(data.session);
+          return { needsEmailConfirm: false };
+        }
+        setStatus('UNAUTHENTICATED');
+        return { needsEmailConfirm: true };
+      } catch (err) {
+        setStatus('UNAUTHENTICATED');
+        throw err;
+      }
+    },
+    [loadProfileForSession],
+  );
 
   const sendPasswordReset = useCallback(async (email: string) => {
     const client = getSupabaseClient();
@@ -166,6 +235,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, []);
 
   const signOut = useCallback(async () => {
+    requestSeqRef.current += 1;
+    activeUserIdRef.current = null;
     const client = getSupabaseClient();
     if (client) {
       await client.auth.signOut();
@@ -183,7 +254,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const hasRole = useCallback(
     (roles: SystemRole[]) => {
-      if (!profile) return false;
+      if (!profile || !profile.is_active) return false;
       return roles.includes(profile.system_role);
     },
     [profile],

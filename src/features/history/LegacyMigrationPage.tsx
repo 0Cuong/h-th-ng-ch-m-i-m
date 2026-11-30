@@ -27,6 +27,7 @@ export const LegacyMigrationPage: React.FC = () => {
     imported: number;
     skipped: number;
     destination: string;
+    errors?: Array<{ index: number; error: string }>;
   } | null>(null);
 
   const isCloudReady = APP_CONFIG.isSupabaseConfigured && authStatus === 'AUTHENTICATED';
@@ -87,8 +88,12 @@ export const LegacyMigrationPage: React.FC = () => {
         imported: res.imported,
         skipped: res.skipped,
         destination: 'Supabase Cloud',
+        errors: res.errors,
       });
-      pushToast('success', `Đã nhập ${res.imported} phiếu cũ lên Supabase (bỏ qua ${res.skipped} trùng lặp).`);
+      pushToast(
+        res.errors?.length ? 'warning' : 'success',
+        `Đã nhập ${res.imported} phiếu cũ lên Supabase (bỏ qua ${res.skipped} trùng lặp${res.errors?.length ? `, lỗi ${res.errors.length} dòng` : ''}).`,
+      );
     } catch (err) {
       pushToast('error', classifyError(err).userMessage);
     } finally {
@@ -161,21 +166,35 @@ export const LegacyMigrationPage: React.FC = () => {
       )}
 
       {importSummary && (
-        <InlineAlert
-          variant="success"
-          title={`Hoàn tất nhập dữ liệu vào ${importSummary.destination}`}
-          description={`Thành công: ${importSummary.imported} phiếu · Bỏ qua trùng lặp: ${importSummary.skipped} phiếu. Dữ liệu LocalStorage gốc vẫn được giữ lại cho đến khi bạn xác nhận xóa.`}
-          action={
-            <button
-              type="button"
-              onClick={() => setConfirmClearOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-700 text-white text-xs font-semibold"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Xóa LocalStorage cũ
-            </button>
-          }
-        />
+        <div className="space-y-2">
+          <InlineAlert
+            variant={importSummary.errors?.length ? 'warning' : 'success'}
+            title={`Hoàn tất nhập dữ liệu vào ${importSummary.destination}`}
+            description={`Thành công: ${importSummary.imported} phiếu · Bỏ qua trùng lặp: ${importSummary.skipped} phiếu${importSummary.errors?.length ? ` · Từ chối hợp lệ: ${importSummary.errors.length} phiếu` : ''}. Dữ liệu LocalStorage gốc vẫn được giữ lại cho đến khi bạn xác nhận xóa.`}
+            action={
+              <button
+                type="button"
+                onClick={() => setConfirmClearOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-700 text-white text-xs font-semibold"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Xóa LocalStorage cũ
+              </button>
+            }
+          />
+          {importSummary.errors && importSummary.errors.length > 0 && (
+            <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-xl p-4 text-xs text-red-900 dark:text-red-200 space-y-1">
+              <p className="font-bold">Các phiếu không hợp lệ bị máy chủ từ chối:</p>
+              <ul className="list-disc list-inside space-y-0.5 font-mono">
+                {importSummary.errors.map((e, i) => (
+                  <li key={i}>
+                    Dòng #{e.index + 1}: {e.error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
       )}
 
       {!detection.hasLegacyData ? (

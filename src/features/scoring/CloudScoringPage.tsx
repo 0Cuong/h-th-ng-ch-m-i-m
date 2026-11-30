@@ -18,6 +18,7 @@ import {
   getRubricMaxTotal,
   validateBallotScores,
 } from '@/lib/analytics/scoring';
+import { canSubmitCloudBallot } from '@/lib/auth/capabilities';
 import { deleteDraft, loadDraft, saveDraft } from '@/lib/storage/indexeddb';
 import { subscribeToSessionRealtime } from '@/lib/supabase/realtime';
 import { classifyError } from '@/lib/utils/errors';
@@ -29,7 +30,7 @@ export const CloudScoringPage: React.FC = () => {
   const { sessionId: paramSessionId } = useParams<{ sessionId?: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { status: authStatus, profile } = useAuth();
+  const { status: authStatus, profile, refreshProfile } = useAuth();
   const {
     isOnline,
     realtimeState,
@@ -39,11 +40,12 @@ export const CloudScoringPage: React.FC = () => {
     pushToast,
   } = useApp();
 
-  const isCloudReady = APP_CONFIG.isSupabaseConfigured && authStatus === 'AUTHENTICATED';
+  const isCloudReady =
+    APP_CONFIG.isSupabaseConfigured && authStatus === 'AUTHENTICATED' && Boolean(profile?.is_active);
 
   const sessionsQuery = useQuery({
     queryKey: ['sessions', 'ALL'],
-    queryFn: () => supabaseApi.listSessions(),
+    queryFn: ({ signal }) => supabaseApi.listSessions(undefined, signal),
     enabled: isCloudReady,
   });
 
@@ -55,17 +57,19 @@ export const CloudScoringPage: React.FC = () => {
 
   const bundleQuery = useQuery({
     queryKey: ['session-bundle', activeSessionId],
-    queryFn: () => supabaseApi.getSessionBundle(activeSessionId),
+    queryFn: ({ signal }) => supabaseApi.getSessionBundle(activeSessionId, signal),
     enabled: isCloudReady && Boolean(activeSessionId),
   });
 
   const ballotsQuery = useQuery({
     queryKey: ['ballots', activeSessionId],
-    queryFn: () => supabaseApi.listBallotsBySession(activeSessionId),
+    queryFn: ({ signal }) => supabaseApi.listBallotsBySession(activeSessionId, { signal }),
     enabled: isCloudReady && Boolean(activeSessionId),
   });
 
-  // Realtime subscription with automatic cleanup
+  const activeClassId = bundleQuery.data?.session.class_id;
+
+  // Realtime subscription with automatic cleanup & class-scoped group updates
   useEffect(() => {
     if (!isCloudReady || !activeSessionId) {
       setRealtimeState('DISCONNECTED');
@@ -73,6 +77,7 @@ export const CloudScoringPage: React.FC = () => {
     }
     const unsub = subscribeToSessionRealtime({
       sessionId: activeSessionId,
+      classId: activeClassId,
       onStatusChange: setRealtimeState,
       onChange: () => {
         void queryClient.invalidateQueries({ queryKey: ['ballots', activeSessionId] });
@@ -80,7 +85,7 @@ export const CloudScoringPage: React.FC = () => {
       },
     });
     return unsub;
-  }, [activeSessionId, isCloudReady, queryClient, setRealtimeState]);
+  }, [activeClassId, activeSessionId, isCloudReady, queryClient, setRealtimeState]);
 
   const [targetGroupId, setTargetGroupId] = useState<string>('');
   const [scores, setScores] = useState<Record<string, number>>({});
@@ -94,6 +99,21 @@ export const CloudScoringPage: React.FC = () => {
     () => bundle?.members.find((m) => m.user_id === profile?.id),
     [bundle?.members, profile?.id],
   );
+
+  const canSubmit = useMemo(() => {
+    if (!profile?.is_active) return false;
+    const systemTeacherOrAdmin =
+      profile.system_role === 'TEACHER' ||
+      profile.system_role === 'ADMIN' ||
+      profile.system_role === 'SUPER_ADMIN';
+    return canSubmitCloudBallot({
+      systemRole: profile.system_role,
+      sessionMemberRole: myMember?.role ?? null,
+      sessionMemberActive: myMember?.is_active ?? false,
+      isClassTeacherOrOwner:
+        systemTeacherOrAdmin && (!myMember || (myMember.is_active && myMember.role === 'TEACHER')),
+    });
+  }, [myMember, profile]);
 
   const effectiveTargetGroupId = useMemo(() => {
     if (!bundle || bundle.groups.length === 0) return '';
@@ -113,7 +133,7 @@ export const CloudScoringPage: React.FC = () => {
         selfScoringEnabled: bundle.settings.self_scoring_enabled,
       }),
     );
-    return valid?.id ?? bundle.groups[0].id;
+    return valid?.id ?? '';
   }, [bundle, myMember?.group_id, targetGroupId]);
 
   const draftKey = `cloud:${activeSessionId}:${profile?.id ?? 'anon'}:${effectiveTargetGroupId}`;
@@ -131,7 +151,11 @@ export const CloudScoringPage: React.FC = () => {
         return;
       }
       const existing = (ballotsQuery.data ?? []).find(
-        (b) => b.evaluator_id === profile?.id && b.target_group_id === effectiveTargetGroupId,
+        (b) =>
+          b.evaluator_id === profile?.id &&
+          b.target_group_id === effectiveTargetGroupId &&
+          b.status !== 'VOIDED' &&
+          !b.voided_at,
       );
       if (existing) {
         setScores(existing.scores);
@@ -183,14 +207,45 @@ export const CloudScoringPage: React.FC = () => {
     );
   }
 
-  if (authStatus !== 'AUTHENTICATED') {
+  if (authStatus === 'INITIALIZING' || authStatus === 'AUTHENTICATING' || authStatus === 'PROFILE_LOADING') {
+    return (
+      <div className="space-y-4">
+        <PageHeader title="Chấm điểm Cloud (Supabase)" />
+        <SkeletonBlock rows={4} />
+      </div>
+    );
+  }
+
+  if (authStatus === 'PROFILE_ERROR') {
+    return (
+      <div className="space-y-4">
+        <PageHeader title="Chấm điểm Cloud (Supabase)" />
+        <InlineAlert
+          variant="error"
+          title="Lỗi tải hồ sơ người dùng"
+          description="Không thể xác minh vai trò và quyền chấm điểm từ máy chủ."
+          action={
+            <button
+              type="button"
+              onClick={() => void refreshProfile()}
+              className="px-3 py-1.5 rounded-lg bg-red-700 text-white text-xs font-semibold"
+            >
+              Thử lại
+            </button>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (authStatus !== 'AUTHENTICATED' || !profile?.is_active) {
     return (
       <div className="space-y-4">
         <PageHeader title="Chấm điểm Cloud (Supabase)" />
         <InlineAlert
           variant="info"
           title="Yêu cầu đăng nhập"
-          description="Vui lòng đăng nhập bằng tài khoản giám khảo hoặc giáo viên được cấp quyền."
+          description="Vui lòng đăng nhập bằng tài khoản giám khảo hoặc giáo viên đang hoạt động."
           action={
             <Link to="/login" className="px-3 py-1.5 rounded-lg bg-red-700 text-white text-xs font-semibold">
               Đăng nhập
@@ -235,27 +290,33 @@ export const CloudScoringPage: React.FC = () => {
   const sessionIsOpen = bundle.session.status === 'OPEN';
 
   const handleSubmitCloud = async () => {
-    if (submitting || !currentGroup) return;
+    if (submitting || !currentGroup || !effectiveTargetGroupId || !canSubmit) return;
     setServerError(null);
     setSubmitting(true);
 
     const idempotencyKey = createIdempotencyKey('ballot');
 
     if (!isOnline) {
-      await enqueueOfflineBallot({
-        sessionId: bundle.session.id,
-        targetGroupId: effectiveTargetGroupId,
-        targetGroupName: currentGroup.name,
-        scores,
-        note,
-      });
-      await deleteDraft(draftKey);
-      setSubmitting(false);
-      setConfirmOpen(false);
-      pushToast(
-        'warning',
-        'Đang mất mạng — Phiếu đã được lưu vào hàng đợi PENDING SYNC để đồng bộ khi có kết nối.',
-      );
+      try {
+        await enqueueOfflineBallot({
+          sessionId: bundle.session.id,
+          targetGroupId: effectiveTargetGroupId,
+          targetGroupName: currentGroup.name,
+          scores,
+          note,
+          idempotencyKey,
+          draftKey,
+        });
+        pushToast(
+          'warning',
+          'Đang mất mạng — Phiếu đã được lưu vào hàng đợi PENDING SYNC để đồng bộ khi có kết nối.',
+        );
+      } catch (queueErr) {
+        pushToast('error', classifyError(queueErr).userMessage);
+      } finally {
+        setSubmitting(false);
+        setConfirmOpen(false);
+      }
       return;
     }
 
@@ -275,15 +336,17 @@ export const CloudScoringPage: React.FC = () => {
     } catch (err) {
       const classified = classifyError(err);
       setServerError(classified.userMessage);
-      if (classified.code === 'NETWORK_ERROR') {
+      if (classified.code === 'NETWORK_ERROR' || classified.code === 'TIMEOUT_ERROR') {
         await enqueueOfflineBallot({
           sessionId: bundle.session.id,
           targetGroupId: effectiveTargetGroupId,
           targetGroupName: currentGroup.name,
           scores,
           note,
+          idempotencyKey,
+          draftKey,
         });
-        pushToast('warning', 'Lỗi mạng — Phiếu đã được đưa vào hàng đợi đồng bộ lại.');
+        pushToast('warning', 'Lỗi kết nối / hết thời gian chờ — Phiếu đã vào hàng đợi đồng bộ lại với cùng khóa idempotency.');
       } else {
         pushToast('error', classified.userMessage);
       }
@@ -324,11 +387,27 @@ export const CloudScoringPage: React.FC = () => {
         }
       />
 
+      {!canSubmit && (
+        <InlineAlert
+          variant="info"
+          title="Chế độ chỉ xem (Không có quyền gửi phiếu Cloud)"
+          description="Theo chính sách bảo mật PostgreSQL, chỉ Giáo viên (TEACHER) hoặc Giám khảo (JUDGE) được phân công và đang kích hoạt mới có thể nộp phiếu chấm chính thức."
+        />
+      )}
+
       {!sessionIsOpen && (
         <InlineAlert
           variant="warning"
           title={`Phiên hiện đang ở trạng thái ${bundle.session.status}`}
           description="Chỉ khi phiên ở trạng thái OPEN mới được phép gửi phiếu chấm mới lên máy chủ."
+        />
+      )}
+
+      {!effectiveTargetGroupId && (
+        <InlineAlert
+          variant="warning"
+          title="Không có nhóm hợp lệ để chấm"
+          description="Lớp hiện chưa có nhóm nào hoặc tất cả nhóm đều bị khóa tự chấm đối với tài khoản của bạn."
         />
       )}
 
@@ -347,7 +426,11 @@ export const CloudScoringPage: React.FC = () => {
               selfScoringEnabled: bundle.settings.self_scoring_enabled,
             });
             const alreadySubmitted = (ballotsQuery.data ?? []).some(
-              (b) => b.evaluator_id === profile?.id && b.target_group_id === grp.id,
+              (b) =>
+                b.evaluator_id === profile.id &&
+                b.target_group_id === grp.id &&
+                b.status !== 'VOIDED' &&
+                !b.voided_at,
             );
             return (
               <button
@@ -382,12 +465,13 @@ export const CloudScoringPage: React.FC = () => {
           <h2 className="text-sm font-bold">Tiêu chí Rubric (Tổng {maxTotal} điểm)</h2>
           <button
             type="button"
+            disabled={!canSubmit || !effectiveTargetGroupId}
             onClick={() => {
               const next: Record<string, number> = {};
               for (const c of bundle.criteria) next[c.id] = c.default_score;
               setScores(next);
             }}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-red-700"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-red-700 disabled:opacity-40"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Mặc định
@@ -419,13 +503,14 @@ export const CloudScoringPage: React.FC = () => {
                   <button
                     type="button"
                     aria-label={`Giảm ${c.code}`}
+                    disabled={!canSubmit || !effectiveTargetGroupId}
                     onClick={() =>
                       setScores((prev) => ({
                         ...prev,
                         [c.id]: Math.max(0, Number(((prev[c.id] ?? 0) - increment).toFixed(2))),
                       }))
                     }
-                    className="w-11 h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center"
+                    className="w-11 h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center disabled:opacity-40"
                   >
                     <Minus className="w-4 h-4" />
                   </button>
@@ -436,6 +521,7 @@ export const CloudScoringPage: React.FC = () => {
                     max={c.max_score}
                     step={increment}
                     value={val}
+                    disabled={!canSubmit || !effectiveTargetGroupId}
                     onChange={(e) =>
                       setScores((prev) => ({ ...prev, [c.id]: parseFloat(e.target.value) }))
                     }
@@ -445,13 +531,14 @@ export const CloudScoringPage: React.FC = () => {
                   <button
                     type="button"
                     aria-label={`Tăng ${c.code}`}
+                    disabled={!canSubmit || !effectiveTargetGroupId}
                     onClick={() =>
                       setScores((prev) => ({
                         ...prev,
                         [c.id]: Math.min(c.max_score, Number(((prev[c.id] ?? 0) + increment).toFixed(2))),
                       }))
                     }
-                    className="w-11 h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center"
+                    className="w-11 h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center disabled:opacity-40"
                   >
                     <Plus className="w-4 h-4" />
                   </button>
@@ -464,9 +551,10 @@ export const CloudScoringPage: React.FC = () => {
         <textarea
           rows={2}
           value={note}
+          disabled={!canSubmit || !effectiveTargetGroupId}
           onChange={(e) => setNote(e.target.value)}
           placeholder="Ghi chú góp ý cho nhóm..."
-          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm disabled:opacity-60"
         />
 
         <div className="bg-slate-900 dark:bg-slate-800 text-white rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -480,7 +568,7 @@ export const CloudScoringPage: React.FC = () => {
 
           <button
             type="button"
-            disabled={!sessionIsOpen || !validation.valid || submitting}
+            disabled={!canSubmit || !effectiveTargetGroupId || !sessionIsOpen || !validation.valid || submitting}
             onClick={() => setConfirmOpen(true)}
             className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-sm font-bold whitespace-nowrap"
           >

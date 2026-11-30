@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -24,10 +24,12 @@ import {
   SkeletonBlock,
 } from '@/components/ui/Primitives';
 import { useAuth } from '@/features/authentication/auth-context';
+import { getCapabilityMatrixRows } from '@/lib/auth/capabilities';
+import { probeIndexedDB } from '@/lib/storage/indexeddb';
 import { logStructuredError } from '@/lib/utils/errors';
 import { ROLE_LABELS, supabaseApi } from '@/services/supabase-api';
 import { useApp } from '@/stores/app-context';
-import type { AttachmentRecord, Profile, SystemRole, ThemeMode } from '@/types/domain';
+import type { AttachmentRecord, Profile, SyncState, SystemRole, ThemeMode } from '@/types/domain';
 
 const ALL_ROLES: SystemRole[] = [
   'SUPER_ADMIN',
@@ -231,14 +233,7 @@ export const UsersPage: React.FC = () => {
 };
 
 export const RolesPermissionsPage: React.FC = () => {
-  const matrix = [
-    { cap: 'Chấm điểm & gửi phiếu (RPC)', roles: 'SUPER_ADMIN, ADMIN, TEACHER, JUDGE, GROUP_MEMBER (khi OPEN)' },
-    { cap: 'Hệ số chấm x2 (khi bật teacher_weight_enabled)', roles: 'TEACHER' },
-    { cap: 'Tạo lớp, nhóm, phiên & chỉnh sửa Rubric (khi DRAFT)', roles: 'SUPER_ADMIN, ADMIN, TEACHER' },
-    { cap: 'Chuyển trạng thái phiên & Xóa phiếu bất kỳ', roles: 'SUPER_ADMIN, ADMIN, TEACHER (owner)' },
-    { cap: 'Thay đổi vai trò người dùng & xem Audit Logs', roles: 'SUPER_ADMIN, ADMIN' },
-    { cap: 'Xem kết quả công bố (PUBLISHED)', roles: 'Tất cả vai trò hợp lệ (bao gồm VIEWER)' },
-  ];
+  const matrix = getCapabilityMatrixRows();
 
   return (
     <div className="space-y-6">
@@ -673,18 +668,85 @@ export const SettingsPage: React.FC = () => {
   );
 };
 
+async function collectLocalDiagnostics(): Promise<{
+  idb: { available: boolean; message: string };
+  swState: string;
+}> {
+  const idb = await probeIndexedDB();
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return { idb, swState: 'Không hỗ trợ' };
+  }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) {
+      return { idb, swState: 'Hỗ trợ (Chưa đăng ký SW)' };
+    }
+    if (reg.waiting) {
+      return { idb, swState: 'Có bản cập nhật chờ tải lại' };
+    }
+    if (reg.active) {
+      return { idb, swState: 'Đang hoạt động (Active)' };
+    }
+    return { idb, swState: 'Đã đăng ký' };
+  } catch {
+    return { idb, swState: 'Không thể đọc trạng thái SW' };
+  }
+}
+
 export const SystemStatusPage: React.FC = () => {
-  const { isOnline, realtimeState, pendingSubmissions, lastSyncedAt } = useApp();
-  const { status: authStatus } = useAuth();
+  const { isOnline, realtimeState, pendingSubmissions, allStoredQueueCount, lastSyncedAt } = useApp();
+  const { status: authStatus, profile } = useAuth();
   const [health, setHealth] = useState<{ ok: boolean; latencyMs: number; message: string } | null>(
     null,
   );
+  const [storageHealth, setStorageHealth] = useState<{ ok: boolean; message: string } | null>(null);
+  const [idbStatus, setIdbStatus] = useState<{ available: boolean; message: string } | null>(null);
+  const [swState, setSwState] = useState<string>('Đang kiểm tra...');
   const [checking, setChecking] = useState(false);
+
+  const queueCounts = useMemo(() => {
+    const counts: Record<SyncState, number> = {
+      LOCAL_DRAFT: 0,
+      PENDING_SYNC: 0,
+      SYNCING: 0,
+      SYNCED: 0,
+      FAILED: 0,
+      CONFLICT: 0,
+      AUTH_REQUIRED: 0,
+    };
+    for (const item of pendingSubmissions) {
+      counts[item.syncState] = (counts[item.syncState] ?? 0) + 1;
+    }
+    return counts;
+  }, [pendingSubmissions]);
+
+  const refreshLocalDiagnostics = async () => {
+    const res = await collectLocalDiagnostics();
+    setIdbStatus(res.idb);
+    setSwState(res.swState);
+  };
+
+  useEffect(() => {
+    let active = true;
+    void collectLocalDiagnostics().then((res) => {
+      if (!active) return;
+      setIdbStatus(res.idb);
+      setSwState(res.swState);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const runHealthCheck = async () => {
     setChecking(true);
-    const res = await supabaseApi.checkHealth();
-    setHealth(res);
+    const [dbRes, stRes] = await Promise.all([
+      supabaseApi.checkHealth(),
+      supabaseApi.checkStorageHealth(),
+      refreshLocalDiagnostics(),
+    ]);
+    setHealth(dbRes);
+    setStorageHealth(stRes);
     setChecking(false);
   };
 
@@ -692,19 +754,29 @@ export const SystemStatusPage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Trạng thái Hệ thống & Chẩn đoán"
-        subtitle="Kiểm tra trung thực cấu hình Supabase, độ trễ PostgreSQL, Realtime, Service Worker và hàng đợi IndexedDB."
+        subtitle="Kiểm tra trung thực cấu hình Supabase, độ trễ PostgreSQL, Realtime, Storage, Service Worker và hàng đợi IndexedDB."
         actions={
-          APP_CONFIG.isSupabaseConfigured && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={checking}
-              onClick={() => void runHealthCheck()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-red-700 text-white text-xs font-semibold"
+              onClick={() => void refreshLocalDiagnostics()}
+              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              Kiểm tra kết nối Cloud
+              Kiểm tra bộ nhớ cục bộ
             </button>
-          )
+            {APP_CONFIG.isSupabaseConfigured && (
+              <button
+                type="button"
+                disabled={checking}
+                onClick={() => void runHealthCheck()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-red-700 text-white text-xs font-semibold"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+                Kiểm tra kết nối Cloud
+              </button>
+            )}
+          </div>
         }
       />
 
@@ -712,8 +784,11 @@ export const SystemStatusPage: React.FC = () => {
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2.5 text-sm">
           <div className="flex items-center gap-2 font-bold">
             <Activity className="w-4 h-4 text-red-700 dark:text-red-400" />
-            Cấu hình Supabase
+            Cấu hình & Kết nối Supabase
           </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Phiên bản ứng dụng: <strong className="font-mono">v1.0.0</strong>
+          </p>
           <p className="text-xs text-slate-600 dark:text-slate-300">
             Trạng thái Env:{' '}
             <strong className="font-mono">
@@ -724,11 +799,22 @@ export const SystemStatusPage: React.FC = () => {
             Auth Status: <strong className="font-mono">{authStatus}</strong>
           </p>
           <p className="text-xs text-slate-600 dark:text-slate-300">
+            Hồ sơ hiện tại:{' '}
+            <strong className="font-mono">
+              {profile ? `${profile.system_role} (${profile.is_active ? 'active' : 'disabled'})` : 'Chưa tải'}
+            </strong>
+          </p>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
             Realtime Channel: <strong className="font-mono">{realtimeState}</strong>
           </p>
           {health && (
             <p className="text-xs font-mono pt-1">
               PostgreSQL Ping: {health.ok ? 'OK' : 'FAIL'} ({health.latencyMs}ms) — {health.message}
+            </p>
+          )}
+          {storageHealth && (
+            <p className="text-xs font-mono">
+              Storage Bucket: {storageHealth.ok ? 'OK' : 'FAIL'} — {storageHealth.message}
             </p>
           )}
         </div>
@@ -742,20 +828,27 @@ export const SystemStatusPage: React.FC = () => {
             Mạng: <strong className="font-mono">{isOnline ? 'ONLINE' : 'OFFLINE'}</strong>
           </p>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Phiếu chờ đồng bộ: <strong className="font-mono">{pendingSubmissions.length}</strong>
+            IndexedDB:{' '}
+            <strong className="font-mono">
+              {idbStatus ? (idbStatus.available ? `OK (${idbStatus.message})` : `LỖI (${idbStatus.message})`) : 'Đang kiểm tra...'}
+            </strong>
+          </p>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Service Worker: <strong className="font-mono">{swState}</strong>
+          </p>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Phiếu chờ của bạn / Tổng IDB:{' '}
+            <strong className="font-mono">
+              {pendingSubmissions.length} / {allStoredQueueCount}
+            </strong>
+          </p>
+          <p className="text-xs font-mono text-slate-500">
+            PENDING_SYNC={queueCounts.PENDING_SYNC} · SYNCING={queueCounts.SYNCING} · FAILED={queueCounts.FAILED} · CONFLICT={queueCounts.CONFLICT} · AUTH_REQUIRED={queueCounts.AUTH_REQUIRED}
           </p>
           <p className="text-xs text-slate-600 dark:text-slate-300">
             Đồng bộ lần cuối:{' '}
             <strong className="font-mono">
               {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString('vi-VN') : 'Chưa có'}
-            </strong>
-          </p>
-          <p className="text-xs text-slate-600 dark:text-slate-300">
-            Service Worker API:{' '}
-            <strong className="font-mono">
-              {typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-                ? 'Hỗ trợ'
-                : 'Không hỗ trợ'}
             </strong>
           </p>
         </div>
@@ -779,11 +872,25 @@ VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY`}
   );
 };
 
+const SYNC_BADGE_CLASS: Record<SyncState, string> = {
+  LOCAL_DRAFT: 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200',
+  PENDING_SYNC: 'bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-200',
+  SYNCING: 'bg-sky-100 dark:bg-sky-950 text-sky-900 dark:text-sky-200',
+  SYNCED: 'bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-200',
+  FAILED: 'bg-red-100 dark:bg-red-950 text-red-900 dark:text-red-200',
+  CONFLICT: 'bg-orange-100 dark:bg-orange-950 text-orange-900 dark:text-orange-200',
+  AUTH_REQUIRED: 'bg-purple-100 dark:bg-purple-950 text-purple-900 dark:text-purple-200',
+};
+
 export const RecoveryQueuePage: React.FC = () => {
-  const { pendingSubmissions, syncPendingQueue, removePendingItem, isOnline, pushToast } = useApp();
+  const { pendingSubmissions, allStoredQueueCount, syncPendingQueue, removePendingItem, isOnline, pushToast } =
+    useApp();
   const { status: authStatus } = useAuth();
   const [syncing, setSyncing] = useState(false);
   const [discardId, setDiscardId] = useState<string | null>(null);
+
+  const hasAuthRequired = pendingSubmissions.some((i) => i.syncState === 'AUTH_REQUIRED');
+  const hasConflict = pendingSubmissions.some((i) => i.syncState === 'CONFLICT');
 
   const handleSyncAll = async () => {
     setSyncing(true);
@@ -799,7 +906,7 @@ export const RecoveryQueuePage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Hàng đợi Ngoại tuyến & Phục hồi"
-        subtitle="Quản lý phiếu chấm lưu cục bộ trong IndexedDB khi mất mạng hoặc lỗi đồng bộ."
+        subtitle="Quản lý phiếu chấm lưu cục bộ trong IndexedDB (gắn chặt với tài khoản người gửi và mã hash kiểm tra toàn vẹn)."
         actions={
           pendingSubmissions.length > 0 && (
             <button
@@ -815,11 +922,36 @@ export const RecoveryQueuePage: React.FC = () => {
         }
       />
 
+      {hasAuthRequired && (
+        <InlineAlert
+          variant="warning"
+          title="Có phiếu cần xác thực lại"
+          description="Phiên đăng nhập đã hết hạn trong lúc đồng bộ. Vui lòng đăng nhập lại để tiếp tục gửi."
+          action={
+            <Link to="/login" className="px-3 py-1.5 rounded-lg bg-red-700 text-white text-xs font-semibold">
+              Đăng nhập lại
+            </Link>
+          }
+        />
+      )}
+
+      {hasConflict && (
+        <InlineAlert
+          variant="error"
+          title="Phát hiện xung đột dữ liệu (CONFLICT)"
+          description="Phiếu cùng khóa idempotency đã tồn tại trên máy chủ với nội dung khác. Hãy kiểm tra lại lịch sử phiếu trước khi xóa mục xung đột."
+        />
+      )}
+
       {pendingSubmissions.length === 0 ? (
         <EmptyState
           icon={<DatabaseBackup className="w-5 h-5" />}
-          title="Hàng đợi trống"
-          description="Tất cả phiếu chấm Cloud của bạn đã được đồng bộ hoặc chưa có phiếu nào bị gián đoạn."
+          title="Hàng đợi của bạn trống"
+          description={
+            allStoredQueueCount > 0
+              ? `Hiện có ${allStoredQueueCount} mục thuộc tài khoản khác trên thiết bị này (được cô lập không tự gửi dưới danh nghĩa tài khoản hiện tại).`
+              : 'Tất cả phiếu chấm Cloud của bạn đã được đồng bộ hoặc chưa có phiếu nào bị gián đoạn.'
+          }
         />
       ) : (
         <div className="space-y-3">
@@ -830,20 +962,20 @@ export const RecoveryQueuePage: React.FC = () => {
             >
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-200">
+                  <span className={`font-mono text-xs font-bold px-2 py-0.5 rounded ${SYNC_BADGE_CLASS[item.syncState]}`}>
                     {item.syncState}
                   </span>
                   <span className="font-semibold text-sm">{item.targetGroupName}</span>
                 </div>
-                <p className="text-xs text-slate-500 font-mono">
-                  Idempotency: {item.idempotencyKey} · Thử lại: {item.attempts}
+                <p className="text-xs text-slate-500 font-mono break-all">
+                  Key: {item.idempotencyKey} · Hash: {item.payloadHash} · Thử lại: {item.attempts}
                 </p>
                 {item.lastError && <p className="text-xs text-red-600">{item.lastError}</p>}
               </div>
               <button
                 type="button"
                 onClick={() => setDiscardId(item.id)}
-                className="text-xs font-semibold text-red-700 dark:text-red-400 hover:underline self-start sm:self-center"
+                className="text-xs font-semibold text-red-700 dark:text-red-400 hover:underline self-start sm:self-center shrink-0"
               >
                 Xóa khỏi hàng đợi
               </button>

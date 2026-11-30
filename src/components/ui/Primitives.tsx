@@ -143,6 +143,8 @@ export const ConfirmDialog: React.FC<{
   cancelLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  confirmDisabled?: boolean;
+  children?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }> = ({
@@ -153,6 +155,8 @@ export const ConfirmDialog: React.FC<{
   cancelLabel = 'Hủy',
   destructive = false,
   busy = false,
+  confirmDisabled = false,
+  children,
   onConfirm,
   onCancel,
 }) => {
@@ -203,6 +207,7 @@ export const ConfirmDialog: React.FC<{
         <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
           {description}
         </p>
+        {children}
         <div className="flex items-center justify-end gap-2.5 pt-2">
           <button
             type="button"
@@ -214,7 +219,7 @@ export const ConfirmDialog: React.FC<{
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={onConfirm}
             className={`px-4 py-2 rounded-lg text-sm font-semibold text-white whitespace-nowrap disabled:opacity-60 ${
               destructive

@@ -18,7 +18,14 @@ export const BallotHistoryPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState('ALL');
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
   const [deleting, setDeleting] = useState(false);
+
+  const cloudSessionStatus = data.isCloud ? data.activeSession?.status : undefined;
+  const deleteBlockedByStatus =
+    cloudSessionStatus === 'PUBLISHED' || cloudSessionStatus === 'ARCHIVED';
+  const reasonRequired = cloudSessionStatus === 'LOCKED';
+  const reasonInvalid = reasonRequired && deleteReason.trim().length < 5;
 
   const filteredBallots = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -40,21 +47,22 @@ export const BallotHistoryPage: React.FC = () => {
   }, [data.ballots, data.groups, groupFilter, search]);
 
   const handleConfirmDelete = async () => {
-    if (!deleteTargetId || deleting) return;
+    if (!deleteTargetId || deleting || reasonInvalid) return;
     setDeleting(true);
     try {
       if (data.isCloud) {
-        await supabaseApi.deleteBallotViaRpc(deleteTargetId);
+        await supabaseApi.deleteBallotViaRpc(deleteTargetId, deleteReason.trim());
         data.refetch();
       } else {
         await deleteSandboxBallot(deleteTargetId);
       }
-      pushToast('success', 'Đã xóa phiếu chấm đã chọn.');
+      pushToast('success', 'Đã hủy/xóa phiếu chấm đã chọn.');
+      setDeleteTargetId(null);
+      setDeleteReason('');
     } catch (err) {
       pushToast('error', classifyError(err).userMessage);
     } finally {
       setDeleting(false);
-      setDeleteTargetId(null);
     }
   };
 
@@ -62,7 +70,7 @@ export const BallotHistoryPage: React.FC = () => {
     <div className="space-y-5">
       <PageHeader
         title="Lịch sử Phiếu chấm"
-        subtitle={`${data.ballots.length} phiếu đã ghi nhận · Kiểm tra chi tiết từng tiêu chí hoặc xóa phiếu nhập nhầm.`}
+        subtitle={`${data.ballots.length} phiếu đã ghi nhận · Kiểm tra chi tiết từng tiêu chí hoặc hủy phiếu nhập nhầm.`}
         actions={
           data.canUseCloud ? (
             <select
@@ -113,7 +121,7 @@ export const BallotHistoryPage: React.FC = () => {
           description="Hãy chấm điểm ở mục Chấm điểm hoặc thay đổi bộ lọc tìm kiếm."
           action={
             <Link
-              to="/sandbox"
+              to={data.isCloud ? '/scoring' : '/sandbox'}
               className="px-4 py-2 rounded-lg bg-red-700 text-white text-xs font-semibold"
             >
               Chấm điểm ngay
@@ -171,9 +179,18 @@ export const BallotHistoryPage: React.FC = () => {
                           </Link>
                           <button
                             type="button"
+                            disabled={deleteBlockedByStatus}
+                            title={
+                              deleteBlockedByStatus
+                                ? `Không thể xóa phiếu khi phiên đang ở trạng thái ${cloudSessionStatus}`
+                                : 'Hủy / xóa phiếu chấm'
+                            }
                             aria-label={`Xóa phiếu ${b.id}`}
-                            onClick={() => setDeleteTargetId(b.id)}
-                            className="p-2 rounded-lg border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                            onClick={() => {
+                              setDeleteReason('');
+                              setDeleteTargetId(b.id);
+                            }}
+                            className="p-2 rounded-lg border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -190,20 +207,44 @@ export const BallotHistoryPage: React.FC = () => {
 
       <ConfirmDialog
         open={deleteTargetId !== null}
-        title="Xác nhận xóa phiếu chấm?"
-        description="Hành động này sẽ xóa phiếu chấm và cập nhật lại điểm trung bình cùng bảng xếp hạng."
+        title="Xác nhận hủy / xóa phiếu chấm?"
+        description={
+          data.isCloud
+            ? 'Trên Cloud, phiếu sẽ được chuyển sang trạng thái VOIDED (lưu snapshot kiểm toán) và tự động cập nhật lại bảng xếp hạng.'
+            : 'Hành động này sẽ xóa phiếu chấm và cập nhật lại điểm trung bình cùng bảng xếp hạng.'
+        }
         confirmLabel="Xóa phiếu"
         destructive
         busy={deleting}
+        confirmDisabled={reasonInvalid}
         onConfirm={() => void handleConfirmDelete()}
-        onCancel={() => setDeleteTargetId(null)}
-      />
+        onCancel={() => {
+          setDeleteTargetId(null);
+          setDeleteReason('');
+        }}
+      >
+        {data.isCloud && (
+          <div className="space-y-1.5">
+            <label htmlFor="void-ballot-reason" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              {reasonRequired ? 'Lý do hủy phiếu (bắt buộc ≥ 5 ký tự khi phiên LOCKED) *' : 'Lý do hủy phiếu (tùy chọn)'}
+            </label>
+            <textarea
+              id="void-ballot-reason"
+              rows={2}
+              value={deleteReason}
+              onChange={(e) => setDeleteReason(e.target.value)}
+              placeholder="VD: Giám khảo nhập nhầm nhóm..."
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            />
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   );
 };
 
 export const BallotDetailsPage: React.FC = () => {
-  const { ballotId } = useParams<{ ballotId: string }>();
+  const { id: ballotId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const data = useActiveScoringData();
   const ballot = data.ballots.find((b) => b.id === ballotId);

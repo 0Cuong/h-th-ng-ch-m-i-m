@@ -23,13 +23,13 @@ export function useActiveScoringData(preferredSource?: 'cloud' | 'sandbox') {
 
   const classesQuery = useQuery({
     queryKey: ['classes'],
-    queryFn: () => supabaseApi.listClasses(),
+    queryFn: ({ signal }) => supabaseApi.listClasses(signal),
     enabled: isCloud,
   });
 
   const sessionsQuery = useQuery({
     queryKey: ['sessions', 'ALL'],
-    queryFn: () => supabaseApi.listSessions(),
+    queryFn: ({ signal }) => supabaseApi.listSessions(undefined, signal),
     enabled: isCloud,
   });
 
@@ -47,20 +47,26 @@ export function useActiveScoringData(preferredSource?: 'cloud' | 'sandbox') {
 
   const bundleQuery = useQuery({
     queryKey: ['session-bundle', activeSessionId],
-    queryFn: () => supabaseApi.getSessionBundle(activeSessionId),
+    queryFn: ({ signal }) => supabaseApi.getSessionBundle(activeSessionId, signal),
     enabled: isCloud && Boolean(activeSessionId),
   });
 
   const ballotsQuery = useQuery({
     queryKey: ['ballots', activeSessionId],
-    queryFn: () => supabaseApi.listBallotsBySession(activeSessionId),
+    queryFn: ({ signal }) => supabaseApi.listBallotsBySession(activeSessionId, { signal }),
     enabled: isCloud && Boolean(activeSessionId),
   });
 
+  const activeClassId = bundleQuery.data?.session.class_id;
+
   useEffect(() => {
-    if (!isCloud || !activeSessionId) return;
+    if (!isCloud || !activeSessionId) {
+      setRealtimeState('DISCONNECTED');
+      return;
+    }
     const unsub = subscribeToSessionRealtime({
       sessionId: activeSessionId,
+      classId: activeClassId,
       onStatusChange: setRealtimeState,
       onChange: () => {
         void queryClient.invalidateQueries({ queryKey: ['ballots', activeSessionId] });
@@ -68,7 +74,7 @@ export function useActiveScoringData(preferredSource?: 'cloud' | 'sandbox') {
       },
     });
     return unsub;
-  }, [activeSessionId, isCloud, queryClient, setRealtimeState]);
+  }, [activeClassId, activeSessionId, isCloud, queryClient, setRealtimeState]);
 
   const groups = useMemo(
     () => (isCloud ? bundleQuery.data?.groups ?? [] : sandbox.groups),
@@ -79,7 +85,10 @@ export function useActiveScoringData(preferredSource?: 'cloud' | 'sandbox') {
     [bundleQuery.data?.criteria, isCloud, sandbox.criteria],
   );
   const ballots = useMemo(
-    () => (isCloud ? ballotsQuery.data ?? [] : sandbox.ballots),
+    () =>
+      (isCloud ? ballotsQuery.data ?? [] : sandbox.ballots).filter(
+        (b) => b.status !== 'VOIDED' && !b.voided_at,
+      ),
     [ballotsQuery.data, isCloud, sandbox.ballots],
   );
   const settings = useMemo(

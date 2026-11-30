@@ -43,10 +43,14 @@ export async function withRetry<T>(
     }
 
     const attemptController = new AbortController();
+    let timedOut = false;
     const onAbort = () => attemptController.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    const timer = setTimeout(() => attemptController.abort(), timeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      attemptController.abort();
+    }, timeoutMs);
 
     try {
       const result = await operation(attemptController.signal);
@@ -56,11 +60,12 @@ export async function withRetry<T>(
     } catch (err) {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      lastError = err;
+      lastError = timedOut ? new DOMException('Yêu cầu vượt quá thời gian chờ', 'AbortError') : err;
 
-      if (signal?.aborted) throw err;
+      // Caller cancelled explicitly -> do not retry
+      if (signal?.aborted) throw lastError;
 
-      const classified = classifyError(err);
+      const classified = classifyError(lastError);
       const canRetry = isIdempotent && classified.retryable && attempt + 1 < maxAttempts;
       if (!canRetry) {
         throw classified;

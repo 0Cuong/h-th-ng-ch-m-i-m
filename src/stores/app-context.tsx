@@ -20,6 +20,7 @@ import {
 import { useAuth } from '@/features/authentication/auth-context';
 import { useSystemReducedMotion } from '@/lib/gsap/motion';
 import {
+  enqueueAndClearDraftTx,
   listPendingSubmissions,
   loadPreferences,
   loadSandboxState,
@@ -27,10 +28,13 @@ import {
   removePendingSubmission,
   savePreferences,
   saveSandboxState,
+  withQueueSyncLease,
   type SandboxStateRecord,
 } from '@/lib/storage/indexeddb';
 import {
   createPendingSubmission,
+  isItemOwnedByUser,
+  isSyncableQueueItem,
   transitionSyncState,
 } from '@/lib/storage/offline-queue';
 import { classifyError } from '@/lib/utils/errors';
@@ -66,14 +70,17 @@ interface AppContextValue {
   toasts: ToastMessage[];
   pushToast: (type: ToastMessage['type'], message: string) => void;
   dismissToast: (id: string) => void;
-  // Offline queue
+  // Offline queue (strictly scoped to signed-in ownerUserId)
   pendingSubmissions: PendingSubmission[];
+  allStoredQueueCount: number;
   enqueueOfflineBallot: (params: {
     sessionId: string;
     targetGroupId: string;
     targetGroupName: string;
     scores: Record<string, number>;
     note: string;
+    idempotencyKey?: string;
+    draftKey?: string;
   }) => Promise<PendingSubmission>;
   syncPendingQueue: () => Promise<{ synced: number; failed: number }>;
   removePendingItem: (id: string) => Promise<void>;
@@ -120,14 +127,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [themeDirty, setThemeDirty] = useState(false);
   const [reducedMotionState, setReducedMotionState] = useState<boolean>(false);
   const [motionDirty, setMotionDirty] = useState(false);
-  const [realtimeState, setRealtimeState] = useState<RealtimeConnectionState>('DISCONNECTED');
+  const [realtimeStateRaw, setRealtimeState] = useState<RealtimeConnectionState>('DISCONNECTED');
+  const realtimeState: RealtimeConnectionState =
+    authStatus === 'AUTHENTICATED' ? realtimeStateRaw : 'DISCONNECTED';
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [pendingSubmissions, setPendingSubmissions] = useState<PendingSubmission[]>([]);
+  const [allPendingSubmissions, setAllPendingSubmissions] = useState<PendingSubmission[]>([]);
   const [sandbox, setSandbox] = useState<SandboxStateRecord>(DEFAULT_SANDBOX);
   const [sandboxReady, setSandboxReady] = useState<boolean>(false);
 
   const toastTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const syncInFlightRef = useRef<boolean>(false);
 
   const pushToast = useCallback((type: ToastMessage['type'], message: string) => {
     const id = createIdempotencyKey('toast');
@@ -148,7 +158,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  // Cleanup toast timers on unmount
   useEffect(() => {
     const timersMap = toastTimers.current;
     return () => {
@@ -163,20 +172,23 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     let mounted = true;
     void (async () => {
-      const [prefs, pending, savedSandbox] = await Promise.all([
-        loadPreferences(),
-        listPendingSubmissions(),
-        loadSandboxState(),
-      ]);
-      if (!mounted) return;
-      setThemeState(prefs.theme);
-      setReducedMotionState(prefs.reducedMotion);
-      setLastSyncedAt(prefs.lastSyncedAt);
-      setPendingSubmissions(pending);
-      if (savedSandbox) {
-        setSandbox(savedSandbox);
+      try {
+        const [prefs, pending, savedSandbox] = await Promise.all([
+          loadPreferences(),
+          listPendingSubmissions().catch(() => [] as PendingSubmission[]),
+          loadSandboxState().catch(() => undefined),
+        ]);
+        if (!mounted) return;
+        setThemeState(prefs.theme);
+        setReducedMotionState(prefs.reducedMotion);
+        setLastSyncedAt(prefs.lastSyncedAt);
+        setAllPendingSubmissions(pending);
+        if (savedSandbox) {
+          setSandbox(savedSandbox);
+        }
+      } finally {
+        if (mounted) setSandboxReady(true);
       }
-      setSandboxReady(true);
     })();
     return () => {
       mounted = false;
@@ -187,7 +199,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const reducedMotionPref: boolean =
     !motionDirty && profile ? profile.reduced_motion : reducedMotionState;
 
-  // Apply Dark/Light theme class cleanly to document.documentElement
   useEffect(() => {
     const applyTheme = () => {
       const prefersDark =
@@ -213,7 +224,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     document.documentElement.classList.toggle('reduced-motion', effectiveReducedMotion);
   }, [effectiveReducedMotion]);
 
-  // Online / offline listeners
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
@@ -224,6 +234,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  const currentUserId = profile?.id ?? null;
 
   const setTheme = useCallback(
     (next: ThemeMode) => {
@@ -264,7 +276,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
   }, [reducedMotionPref, theme]);
 
-  // Offline Queue Actions
+  // Scope visible/syncable pending queue strictly to the active authenticated user
+  const pendingSubmissions = useMemo(
+    () =>
+      currentUserId
+        ? allPendingSubmissions.filter((item) => isItemOwnedByUser(item, currentUserId))
+        : [],
+    [allPendingSubmissions, currentUserId],
+  );
+
   const enqueueOfflineBallot = useCallback(
     async (params: {
       sessionId: string;
@@ -272,58 +292,113 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       targetGroupName: string;
       scores: Record<string, number>;
       note: string;
+      idempotencyKey?: string;
+      draftKey?: string;
     }) => {
-      const item = createPendingSubmission(params);
-      await putPendingSubmission(item);
-      setPendingSubmissions((prev) => [item, ...prev]);
+      if (!currentUserId) {
+        throw new Error('AUTH_ERROR: Không xác định được tài khoản sở hữu phiếu chờ đồng bộ.');
+      }
+      const item = createPendingSubmission({
+        ownerUserId: currentUserId,
+        sessionId: params.sessionId,
+        targetGroupId: params.targetGroupId,
+        targetGroupName: params.targetGroupName,
+        scores: params.scores,
+        note: params.note,
+        idempotencyKey: params.idempotencyKey,
+      });
+      await enqueueAndClearDraftTx(item, params.draftKey);
+      const latest = await listPendingSubmissions();
+      setAllPendingSubmissions(latest);
       return item;
     },
-    [],
+    [currentUserId],
   );
 
-  const removePendingItem = useCallback(async (id: string) => {
-    await removePendingSubmission(id);
-    setPendingSubmissions((prev) => prev.filter((item) => item.id !== id));
-  }, []);
+  const removePendingItem = useCallback(
+    async (id: string) => {
+      const target = allPendingSubmissions.find((item) => item.id === id);
+      if (target && currentUserId && target.ownerUserId && target.ownerUserId !== currentUserId) {
+        return;
+      }
+      await removePendingSubmission(id);
+      setAllPendingSubmissions((prev) => prev.filter((item) => item.id !== id));
+    },
+    [allPendingSubmissions, currentUserId],
+  );
 
   const syncPendingQueue = useCallback(async (): Promise<{ synced: number; failed: number }> => {
-    if (!isOnline || authStatus !== 'AUTHENTICATED') {
+    if (!isOnline || authStatus !== 'AUTHENTICATED' || !currentUserId) {
       return { synced: 0, failed: pendingSubmissions.length };
     }
-    const items = await listPendingSubmissions();
-    let synced = 0;
-    let failed = 0;
-
-    for (const item of items) {
-      try {
-        await supabaseApi.submitBallotViaRpc({
-          sessionId: item.sessionId,
-          targetGroupId: item.targetGroupId,
-          scores: item.scores,
-          note: item.note,
-          idempotencyKey: item.idempotencyKey,
-        });
-        await removePendingSubmission(item.id);
-        synced += 1;
-      } catch (err) {
-        const classified = classifyError(err);
-        const nextState =
-          classified.code === 'VALIDATION_ERROR' &&
-          classified.userMessage.toLowerCase().includes('đã gửi phiếu')
-            ? 'CONFLICT'
-            : 'FAILED';
-        await putPendingSubmission(
-          transitionSyncState(item, nextState, classified.userMessage),
-        );
-        failed += 1;
-      }
+    if (syncInFlightRef.current) {
+      return { synced: 0, failed: 0 };
     }
 
-    const remaining = await listPendingSubmissions();
-    setPendingSubmissions(remaining);
-    if (synced > 0) markSyncedNow();
-    return { synced, failed };
-  }, [authStatus, isOnline, markSyncedNow, pendingSubmissions.length]);
+    syncInFlightRef.current = true;
+    try {
+      const leasedResult = await withQueueSyncLease(async () => {
+        const items = await listPendingSubmissions();
+        const mySyncables = items.filter((item) => isSyncableQueueItem(item, currentUserId));
+        let synced = 0;
+        let failed = 0;
+
+        for (const item of mySyncables) {
+          const syncingItem = transitionSyncState(item, 'SYNCING');
+          await putPendingSubmission(syncingItem);
+          setAllPendingSubmissions((prev) =>
+            prev.map((p) => (p.id === item.id ? syncingItem : p)),
+          );
+
+          try {
+            await supabaseApi.submitBallotViaRpc({
+              sessionId: item.sessionId,
+              targetGroupId: item.targetGroupId,
+              scores: item.scores,
+              note: item.note,
+              idempotencyKey: item.idempotencyKey,
+            });
+            await removePendingSubmission(item.id);
+            synced += 1;
+          } catch (err) {
+            const classified = classifyError(err);
+            const nextState =
+              classified.code === 'CONFLICT'
+                ? 'CONFLICT'
+                : classified.code === 'AUTH_ERROR'
+                  ? 'AUTH_REQUIRED'
+                  : 'FAILED';
+            await putPendingSubmission(
+              transitionSyncState(syncingItem, nextState, classified.userMessage),
+            );
+            failed += 1;
+          }
+        }
+
+        const remaining = await listPendingSubmissions();
+        setAllPendingSubmissions(remaining);
+        if (synced > 0) markSyncedNow();
+        return { synced, failed };
+      });
+
+      return leasedResult ?? { synced: 0, failed: 0 };
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  }, [authStatus, currentUserId, isOnline, markSyncedNow, pendingSubmissions.length]);
+
+  // Automatic queue recovery on reconnect / authentication / tab focus
+  useEffect(() => {
+    if (!isOnline || authStatus !== 'AUTHENTICATED' || !currentUserId) return;
+    const hasPending = pendingSubmissions.some((i) => i.syncState === 'PENDING_SYNC' || i.syncState === 'AUTH_REQUIRED');
+    if (hasPending) {
+      void syncPendingQueue().then((res) => {
+        if (res.synced > 0) {
+          pushToast('success', `Đã tự động đồng bộ ${res.synced} phiếu chờ lên Supabase.`);
+        }
+      });
+    }
+  }, [authStatus, currentUserId, isOnline, pendingSubmissions, pushToast, syncPendingQueue]);
 
   // Local Sandbox Mutations
   const persistSandbox = useCallback(async (next: SandboxStateRecord) => {
@@ -478,6 +553,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       pushToast,
       dismissToast,
       pendingSubmissions,
+      allStoredQueueCount: allPendingSubmissions.length,
       enqueueOfflineBallot,
       syncPendingQueue,
       removePendingItem,
@@ -507,6 +583,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       pushToast,
       dismissToast,
       pendingSubmissions,
+      allPendingSubmissions.length,
       enqueueOfflineBallot,
       syncPendingQueue,
       removePendingItem,

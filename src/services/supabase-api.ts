@@ -53,45 +53,84 @@ export const supabaseApi = {
     }
   },
 
+  async checkStorageHealth(): Promise<{ ok: boolean; message: string }> {
+    try {
+      const client = requireSupabaseClient();
+      const { error } = await client.storage.from('project-assets').list('', { limit: 1 });
+      if (error) {
+        return { ok: false, message: error.message };
+      }
+      return { ok: true, message: 'Bucket project-assets sẵn sàng' };
+    } catch (err) {
+      return {
+        ok: false,
+        message: logStructuredError('checkStorageHealth', err).userMessage,
+      };
+    }
+  },
+
   // ---------- Profile & Users ----------
-  async fetchProfile(userId: string): Promise<Profile | null> {
+  async fetchProfile(userId: string, signal?: AbortSignal): Promise<Profile | null> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      const { data, error } = await client
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .maybeSingle();
-      if (error) throw error;
-      return data as Profile | null;
-    });
+    return withRetry(
+      async (attemptSignal) => {
+        const query = client
+          .from('profiles')
+          .select('*')
+          .eq('id', userId)
+          .abortSignal(attemptSignal)
+          .maybeSingle();
+        const { data, error } = await query;
+        if (error) throw error;
+        return data as Profile | null;
+      },
+      { signal },
+    );
   },
 
   async updateMyProfile(
-    userId: string,
+    _userId: string,
     patch: Pick<Profile, 'full_name' | 'theme_preference' | 'reduced_motion'>,
   ): Promise<Profile> {
     const client = requireSupabaseClient();
-    const { data, error } = await client
-      .from('profiles')
-      .update(patch)
-      .eq('id', userId)
-      .select('*')
-      .single();
+    const { data, error } = await client.rpc('update_my_profile_tx', {
+      p_full_name: patch.full_name,
+      p_theme_preference: patch.theme_preference,
+      p_reduced_motion: patch.reduced_motion,
+    });
     if (error) throw logStructuredError('updateMyProfile', error);
     return data as Profile;
   },
 
-  async listAllProfiles(): Promise<Profile[]> {
+  async listAllProfiles(signal?: AbortSignal): Promise<Profile[]> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      const { data, error } = await client
-        .from('profiles')
-        .select('*')
-        .order('created_at', { ascending: false });
-      if (error) throw error;
-      return (data ?? []) as Profile[];
+    return withRetry(
+      async (attemptSignal) => {
+        const { data, error } = await client
+          .from('profiles')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .abortSignal(attemptSignal);
+        if (error) throw error;
+        return (data ?? []) as Profile[];
+      },
+      { signal },
+    );
+  },
+
+  async findActiveProfileByEmail(email: string): Promise<Pick<
+    Profile,
+    'id' | 'full_name' | 'email' | 'system_role' | 'is_active'
+  > | null> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('find_active_profile_by_email', {
+      p_email: email,
     });
+    if (error) throw logStructuredError('findActiveProfileByEmail', error);
+    const rows = (data ?? []) as Array<
+      Pick<Profile, 'id' | 'full_name' | 'email' | 'system_role' | 'is_active'>
+    >;
+    return rows[0] ?? null;
   },
 
   async adminUpdateProfile(
@@ -110,16 +149,20 @@ export const supabaseApi = {
   },
 
   // ---------- Classes & Members ----------
-  async listClasses(): Promise<Classroom[]> {
+  async listClasses(signal?: AbortSignal): Promise<Classroom[]> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      const { data, error } = await client
-        .from('classes')
-        .select('*')
-        .order('created_at', { ascending: false });
-      if (error) throw error;
-      return (data ?? []) as Classroom[];
-    });
+    return withRetry(
+      async (attemptSignal) => {
+        const { data, error } = await client
+          .from('classes')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .abortSignal(attemptSignal);
+        if (error) throw error;
+        return (data ?? []) as Classroom[];
+      },
+      { signal },
+    );
   },
 
   async createClass(input: {
@@ -136,13 +179,14 @@ export const supabaseApi = {
       .single();
     if (error) throw logStructuredError('createClass', error);
 
-    await client
+    const { error: memErr } = await client
       .from('class_members')
       .upsert({
         class_id: (data as Classroom).id,
         user_id: input.owner_id,
         member_role: 'TEACHER',
       });
+    if (memErr) throw logStructuredError('createClass.ownerMember', memErr);
 
     return data as Classroom;
   },
@@ -162,17 +206,21 @@ export const supabaseApi = {
     return data as Classroom;
   },
 
-  async listClassMembers(classId: string): Promise<ClassMember[]> {
+  async listClassMembers(classId: string, signal?: AbortSignal): Promise<ClassMember[]> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      const { data, error } = await client
-        .from('class_members')
-        .select('*, profile:profiles(id, full_name, email, system_role, is_active)')
-        .eq('class_id', classId)
-        .order('joined_at', { ascending: true });
-      if (error) throw error;
-      return (data ?? []) as ClassMember[];
-    });
+    return withRetry(
+      async (attemptSignal) => {
+        const { data, error } = await client
+          .from('class_members')
+          .select('*, profile:profiles(id, full_name, email, system_role, is_active)')
+          .eq('class_id', classId)
+          .order('joined_at', { ascending: true })
+          .abortSignal(attemptSignal);
+        if (error) throw error;
+        return (data ?? []) as ClassMember[];
+      },
+      { signal },
+    );
   },
 
   async upsertClassMember(
@@ -200,17 +248,21 @@ export const supabaseApi = {
   },
 
   // ---------- Groups ----------
-  async listGroupsByClass(classId: string): Promise<GroupEntity[]> {
+  async listGroupsByClass(classId: string, signal?: AbortSignal): Promise<GroupEntity[]> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      const { data, error } = await client
-        .from('groups')
-        .select('*')
-        .eq('class_id', classId)
-        .order('display_order', { ascending: true });
-      if (error) throw error;
-      return (data ?? []) as GroupEntity[];
-    });
+    return withRetry(
+      async (attemptSignal) => {
+        const { data, error } = await client
+          .from('groups')
+          .select('*')
+          .eq('class_id', classId)
+          .order('display_order', { ascending: true })
+          .abortSignal(attemptSignal);
+        if (error) throw error;
+        return (data ?? []) as GroupEntity[];
+      },
+      { signal },
+    );
   },
 
   async createGroup(input: Omit<GroupEntity, 'id' | 'created_at' | 'updated_at'>): Promise<GroupEntity> {
@@ -246,86 +298,101 @@ export const supabaseApi = {
   },
 
   // ---------- Scoring Sessions ----------
-  async listSessions(classId?: string): Promise<ScoringSession[]> {
+  async listSessions(classId?: string, signal?: AbortSignal): Promise<ScoringSession[]> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      let query = client
-        .from('scoring_sessions')
-        .select('*, settings:session_settings(*)')
-        .order('created_at', { ascending: false });
-      if (classId) {
-        query = query.eq('class_id', classId);
-      }
-      const { data, error } = await query;
-      if (error) throw error;
-      return ((data ?? []) as Array<ScoringSession & { settings?: SessionSettings | SessionSettings[] }>).map(
-        (row) => ({
-          ...row,
-          settings: Array.isArray(row.settings) ? row.settings[0] : row.settings,
-        }),
-      );
-    });
+    return withRetry(
+      async (attemptSignal) => {
+        let query = client
+          .from('scoring_sessions')
+          .select('*, settings:session_settings(*)')
+          .order('created_at', { ascending: false });
+        if (classId) {
+          query = query.eq('class_id', classId);
+        }
+        const { data, error } = await query.abortSignal(attemptSignal);
+        if (error) throw error;
+        return ((data ?? []) as Array<ScoringSession & { settings?: SessionSettings | SessionSettings[] }>).map(
+          (row) => ({
+            ...row,
+            settings: Array.isArray(row.settings) ? row.settings[0] : row.settings,
+          }),
+        );
+      },
+      { signal },
+    );
   },
 
-  async getSessionBundle(sessionId: string): Promise<SessionBundle> {
+  async getSessionBundle(sessionId: string, signal?: AbortSignal): Promise<SessionBundle> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      const { data: sessionData, error: sErr } = await client
-        .from('scoring_sessions')
-        .select('*')
-        .eq('id', sessionId)
-        .single();
-      if (sErr) throw sErr;
-      const session = sessionData as ScoringSession;
+    return withRetry(
+      async (attemptSignal) => {
+        const { data: sessionData, error: sErr } = await client
+          .from('scoring_sessions')
+          .select('*')
+          .eq('id', sessionId)
+          .abortSignal(attemptSignal)
+          .single();
+        if (sErr) throw sErr;
+        const session = sessionData as ScoringSession;
 
-      const [settingsRes, criteriaRes, groupsRes, membersRes, templatesRes] =
-        await Promise.all([
-          client.from('session_settings').select('*').eq('session_id', sessionId).single(),
-          client
-            .from('rubric_criteria')
-            .select('*')
-            .eq('session_id', sessionId)
-            .order('display_order', { ascending: true }),
-          client
-            .from('groups')
-            .select('*')
-            .eq('class_id', session.class_id)
-            .order('display_order', { ascending: true }),
-          client
-            .from('session_members')
-            .select('*, profile:profiles(id, full_name, email, system_role)')
-            .eq('session_id', sessionId),
-          client
-            .from('comment_templates')
-            .select('*')
-            .or(`session_id.is.null,session_id.eq.${sessionId}`),
-        ]);
+        const [settingsRes, criteriaRes, groupsRes, membersRes, templatesRes] =
+          await Promise.all([
+            client
+              .from('session_settings')
+              .select('*')
+              .eq('session_id', sessionId)
+              .abortSignal(attemptSignal)
+              .single(),
+            client
+              .from('rubric_criteria')
+              .select('*')
+              .eq('session_id', sessionId)
+              .order('display_order', { ascending: true })
+              .abortSignal(attemptSignal),
+            client
+              .from('groups')
+              .select('*')
+              .eq('class_id', session.class_id)
+              .order('display_order', { ascending: true })
+              .abortSignal(attemptSignal),
+            client
+              .from('session_members')
+              .select('*, profile:profiles(id, full_name, email, system_role)')
+              .eq('session_id', sessionId)
+              .abortSignal(attemptSignal),
+            client
+              .from('comment_templates')
+              .select('*')
+              .or(`session_id.is.null,session_id.eq.${sessionId}`)
+              .abortSignal(attemptSignal),
+          ]);
 
-      if (settingsRes.error) throw settingsRes.error;
-      if (criteriaRes.error) throw criteriaRes.error;
-      if (groupsRes.error) throw groupsRes.error;
-      if (membersRes.error) throw membersRes.error;
-      if (templatesRes.error) throw templatesRes.error;
+        if (settingsRes.error) throw settingsRes.error;
+        if (criteriaRes.error) throw criteriaRes.error;
+        if (groupsRes.error) throw groupsRes.error;
+        if (membersRes.error) throw membersRes.error;
+        if (templatesRes.error) throw templatesRes.error;
 
-      // Prefer session-specific templates over global defaults
-      const allTpls = (templatesRes.data ?? []) as CommentTemplate[];
-      const mergedTpls = new Map<string, CommentTemplate>();
-      for (const t of allTpls) {
-        if (!t.session_id) mergedTpls.set(t.tier, t);
-      }
-      for (const t of allTpls) {
-        if (t.session_id === sessionId) mergedTpls.set(t.tier, t);
-      }
+        const allTpls = (templatesRes.data ?? []) as CommentTemplate[];
+        const mergedTpls = new Map<string, CommentTemplate>();
+        for (const t of allTpls) {
+          if (!t.session_id) mergedTpls.set(t.tier, t);
+        }
+        for (const t of allTpls) {
+          if (t.session_id === sessionId) mergedTpls.set(t.tier, t);
+        }
 
-      return {
-        session,
-        settings: settingsRes.data as SessionSettings,
-        criteria: (criteriaRes.data ?? []) as RubricCriterion[],
-        groups: (groupsRes.data ?? []) as GroupEntity[],
-        members: (membersRes.data ?? []) as SessionMember[],
-        templates: Array.from(mergedTpls.values()),
-      };
-    });
+        return {
+          session,
+          settings: settingsRes.data as SessionSettings,
+          criteria: (criteriaRes.data ?? []) as RubricCriterion[],
+          groups: (groupsRes.data ?? []) as GroupEntity[],
+          members: (membersRes.data ?? []) as SessionMember[],
+          templates: Array.from(mergedTpls.values()),
+        };
+      },
+      { signal },
+    );
   },
 
   async createSessionWizard(params: {
@@ -337,52 +404,27 @@ export const supabaseApi = {
     criteria: Array<Omit<RubricCriterion, 'id' | 'session_id'>>;
   }): Promise<ScoringSession> {
     const client = requireSupabaseClient();
-    const { data: session, error: sErr } = await client
-      .from('scoring_sessions')
-      .insert({
-        class_id: params.class_id,
-        title: params.title,
-        description: params.description,
-        status: 'DRAFT',
-        created_by: params.created_by,
-      })
-      .select('*')
-      .single();
-    if (sErr) throw logStructuredError('createSessionWizard.session', sErr);
-    const created = session as ScoringSession;
-
-    const { error: setErr } = await client.from('session_settings').insert({
-      session_id: created.id,
-      ...params.settings,
+    const { data, error } = await client.rpc('create_session_tx', {
+      p_class_id: params.class_id,
+      p_title: params.title,
+      p_description: params.description,
+      p_settings: params.settings,
+      p_criteria: params.criteria,
     });
-    if (setErr) throw logStructuredError('createSessionWizard.settings', setErr);
-
-    const { error: memErr } = await client.from('session_members').upsert({
-      session_id: created.id,
-      user_id: params.created_by,
-      role: 'TEACHER',
-      is_active: true,
-    });
-    if (memErr) throw logStructuredError('createSessionWizard.member', memErr);
-
-    if (params.criteria.length > 0) {
-      const { error: critErr } = await client.from('rubric_criteria').insert(
-        params.criteria.map((c) => ({ ...c, session_id: created.id })),
-      );
-      if (critErr) throw logStructuredError('createSessionWizard.criteria', critErr);
-    }
-
-    return created;
+    if (error) throw logStructuredError('createSessionWizard', error);
+    return data as ScoringSession;
   },
 
   async transitionSessionStatus(
     sessionId: string,
     nextStatus: SessionStatus,
+    reason = '',
   ): Promise<ScoringSession> {
     const client = requireSupabaseClient();
     const { data, error } = await client.rpc('transition_session_status', {
       p_session_id: sessionId,
       p_next_status: nextStatus,
+      p_reason: reason,
     });
     if (error) throw logStructuredError('transitionSessionStatus', error);
     return data as ScoringSession;
@@ -391,14 +433,14 @@ export const supabaseApi = {
   async updateSessionSettings(
     sessionId: string,
     patch: Partial<Omit<SessionSettings, 'session_id'>>,
+    reason = '',
   ): Promise<SessionSettings> {
     const client = requireSupabaseClient();
-    const { data, error } = await client
-      .from('session_settings')
-      .update(patch)
-      .eq('session_id', sessionId)
-      .select('*')
-      .single();
+    const { data, error } = await client.rpc('update_session_settings_tx', {
+      p_session_id: sessionId,
+      p_patch: patch,
+      p_reason: reason,
+    });
     if (error) throw logStructuredError('updateSessionSettings', error);
     return data as SessionSettings;
   },
@@ -454,36 +496,47 @@ export const supabaseApi = {
   },
 
   // ---------- Ballots & RPC ----------
-  async listBallotsBySession(sessionId: string): Promise<BallotRecord[]> {
+  async listBallotsBySession(
+    sessionId: string,
+    options: { limit?: number; offset?: number; signal?: AbortSignal } = {},
+  ): Promise<BallotRecord[]> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      const { data, error } = await client
-        .from('ballots')
-        .select(
-          '*, evaluator:profiles!ballots_evaluator_id_fkey(full_name), ballot_scores(criterion_id, score)',
-        )
-        .eq('session_id', sessionId)
-        .order('submitted_at', { ascending: false });
-      if (error) throw error;
+    const limit = options.limit ?? 500;
+    const offset = options.offset ?? 0;
+    return withRetry(
+      async (attemptSignal) => {
+        const { data, error } = await client
+          .from('ballots')
+          .select(
+            '*, evaluator:profiles!ballots_evaluator_id_fkey(full_name), ballot_scores(criterion_id, score)',
+          )
+          .eq('session_id', sessionId)
+          .is('voided_at', null)
+          .order('submitted_at', { ascending: false })
+          .range(offset, offset + limit - 1)
+          .abortSignal(attemptSignal);
+        if (error) throw error;
 
-      type RawBallot = Omit<BallotRecord, 'scores' | 'evaluator_name'> & {
-        evaluator?: { full_name: string } | null;
-        ballot_scores?: Array<{ criterion_id: string; score: number }>;
-      };
-
-      return ((data ?? []) as RawBallot[]).map((row) => {
-        const scores: Record<string, number> = {};
-        for (const s of row.ballot_scores ?? []) {
-          scores[s.criterion_id] = Number(s.score);
-        }
-        return {
-          ...row,
-          total_score: Number(row.total_score),
-          evaluator_name: row.evaluator?.full_name ?? undefined,
-          scores,
+        type RawBallot = Omit<BallotRecord, 'scores' | 'evaluator_name'> & {
+          evaluator?: { full_name: string } | null;
+          ballot_scores?: Array<{ criterion_id: string; score: number }>;
         };
-      });
-    });
+
+        return ((data ?? []) as RawBallot[]).map((row) => {
+          const scores: Record<string, number> = {};
+          for (const s of row.ballot_scores ?? []) {
+            scores[s.criterion_id] = Number(s.score);
+          }
+          return {
+            ...row,
+            total_score: Number(row.total_score),
+            evaluator_name: row.evaluator?.full_name ?? undefined,
+            scores,
+          };
+        });
+      },
+      { signal: options.signal },
+    );
   },
 
   async submitBallotViaRpc(params: {
@@ -506,10 +559,11 @@ export const supabaseApi = {
     return { ...b, scores: params.scores };
   },
 
-  async deleteBallotViaRpc(ballotId: string): Promise<void> {
+  async deleteBallotViaRpc(ballotId: string, reason = ''): Promise<void> {
     const client = requireSupabaseClient();
     const { error } = await client.rpc('delete_ballot_tx', {
       p_ballot_id: ballotId,
+      p_reason: reason,
     });
     if (error) throw logStructuredError('deleteBallotViaRpc', error);
   },
@@ -519,7 +573,7 @@ export const supabaseApi = {
     ballots: LegacyBallotItem[];
     works: Record<string, string>;
     teacherWeightX2: boolean;
-  }): Promise<{ imported: number; skipped: number }> {
+  }): Promise<{ imported: number; skipped: number; errors?: Array<{ index: number; error: string }> }> {
     const client = requireSupabaseClient();
     const { data, error } = await client.rpc('import_legacy_ballots_tx', {
       p_session_id: params.sessionId,
@@ -528,22 +582,25 @@ export const supabaseApi = {
       p_teacher_weight: params.teacherWeightX2,
     });
     if (error) throw logStructuredError('importLegacyViaRpc', error);
-    return data as { imported: number; skipped: number };
+    return data as { imported: number; skipped: number; errors?: Array<{ index: number; error: string }> };
   },
 
   // ---------- Storage ----------
-  async listAttachments(classId?: string): Promise<AttachmentRecord[]> {
+  async listAttachments(classId?: string, signal?: AbortSignal): Promise<AttachmentRecord[]> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      let query = client
-        .from('attachments')
-        .select('*')
-        .order('created_at', { ascending: false });
-      if (classId) query = query.eq('class_id', classId);
-      const { data, error } = await query;
-      if (error) throw error;
-      return (data ?? []) as AttachmentRecord[];
-    });
+    return withRetry(
+      async (attemptSignal) => {
+        let query = client
+          .from('attachments')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (classId) query = query.eq('class_id', classId);
+        const { data, error } = await query.abortSignal(attemptSignal);
+        if (error) throw error;
+        return (data ?? []) as AttachmentRecord[];
+      },
+      { signal },
+    );
   },
 
   async uploadAttachment(params: {
@@ -627,32 +684,45 @@ export const supabaseApi = {
 
   async deleteAttachment(att: AttachmentRecord): Promise<void> {
     const client = requireSupabaseClient();
+    // Delete metadata record first (or tolerate missing storage file if already purged) so orphaned DB rows cannot lock UI
     const { error: storageErr } = await client.storage
       .from(att.storage_bucket)
       .remove([att.storage_path]);
-    if (storageErr) throw logStructuredError('deleteAttachment.storage', storageErr);
+    if (storageErr && !String(storageErr.message).toLowerCase().includes('not found')) {
+      throw logStructuredError('deleteAttachment.storage', storageErr);
+    }
 
     const { error: dbErr } = await client.from('attachments').delete().eq('id', att.id);
     if (dbErr) throw logStructuredError('deleteAttachment.db', dbErr);
   },
 
   // ---------- Audit Logs ----------
-  async listAuditLogs(limit = 100): Promise<AuditLogEntry[]> {
+  async listAuditLogs(
+    options: { limit?: number; offset?: number; signal?: AbortSignal } | number = 100,
+  ): Promise<AuditLogEntry[]> {
     const client = requireSupabaseClient();
-    return withRetry(async () => {
-      const { data, error } = await client
-        .from('audit_logs')
-        .select('*, actor:profiles!audit_logs_actor_id_fkey(email)')
-        .order('created_at', { ascending: false })
-        .limit(limit);
-      if (error) throw error;
-      return ((data ?? []) as Array<AuditLogEntry & { actor?: { email: string } | null }>).map(
-        (row) => ({
-          ...row,
-          actor_email: row.actor?.email ?? undefined,
-        }),
-      );
-    });
+    const limit = typeof options === 'number' ? options : (options.limit ?? 100);
+    const offset = typeof options === 'number' ? 0 : (options.offset ?? 0);
+    const signal = typeof options === 'number' ? undefined : options.signal;
+
+    return withRetry(
+      async (attemptSignal) => {
+        const { data, error } = await client
+          .from('audit_logs')
+          .select('*, actor:profiles!audit_logs_actor_id_fkey(email)')
+          .order('created_at', { ascending: false })
+          .range(offset, offset + limit - 1)
+          .abortSignal(attemptSignal);
+        if (error) throw error;
+        return ((data ?? []) as Array<AuditLogEntry & { actor?: { email: string } | null }>).map(
+          (row) => ({
+            ...row,
+            actor_email: row.actor?.email ?? undefined,
+          }),
+        );
+      },
+      { signal },
+    );
   },
 };
 

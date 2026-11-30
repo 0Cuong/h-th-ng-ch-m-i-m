@@ -232,7 +232,9 @@ export function computeWeightedGroupStats(input: ComputeStatsInput): GroupComput
   const maxTotal = getRubricMaxTotal(sortedCriteria);
 
   const computed: GroupComputedStats[] = sortedGroups.map((group) => {
-    const groupBallots = ballots.filter((b) => b.target_group_id === group.id);
+    const groupBallots = ballots.filter(
+      (b) => b.target_group_id === group.id && b.status !== 'VOIDED' && !b.voided_at,
+    );
     const ballotCount = groupBallots.length;
 
     if (ballotCount === 0) {

@@ -1,8 +1,8 @@
--- 0Cuong Scoring System — Seed Data
--- Run AFTER creating at least one user in Supabase Auth (or running bootstrap_super_admin.sql).
--- Seeds default deterministic comment templates + sample Lớp 12A17 class, 5 STEAM groups, and default 100-point rubric.
+-- CHẤM ĐIỂM & NHẬN XÉT DỰ ÁN STEAM NGỮ VĂN 12 — Seed Data (Idempotent & Trigger-Safe)
+-- Chạy SAU khi đã chạy migrations 0001..0006 và tạo ít nhất 1 user (bootstrap_super_admin.sql).
 
 -- 1. Global default deterministic comment templates (zero-AI)
+--    Sử dụng partial unique index uq_comment_templates_global_tier (where session_id is null)
 insert into public.comment_templates (session_id, tier, label, overview_template, body_template)
 values
   (
@@ -24,7 +24,7 @@ values
     'PASS',
     'Đạt',
     'Sản phẩm đạt yêu cầu cơ bản của chuyên đề thực hành chuyển thể ({{avgTotal}}/100 điểm), tuy nhiên nhóm cần đầu tư thêm chiều sâu sáng tạo và độ tinh xảo.',
-    '{{overview}} Điểm sáng nổi bật của {{groupShortName}} là {{strengthText}} ({{strongestCode}}: {{strongestAvg}}/{{strongestMax}}đ). Để sản phẩm hoàn hảo hơn khi trưng bày/lan tỏa trên Padlet lớp, nhóm cần lưu ý cải thiện thêm về {{improveText}} ({{weakestCode}}: {{weakestMax}}đ).'
+    '{{overview}} Điểm sáng nổi bật của {{groupShortName}} là {{strengthText}} ({{strongestCode}}: {{strongestAvg}}/{{strongestMax}}đ). Để sản phẩm hoàn hảo hơn khi trưng bày/lan tỏa trên Padlet lớp, nhóm cần lưu ý cải thiện thêm về {{improveText}} ({{weakestCode}}: {{weakestAvg}}/{{weakestMax}}đ).'
   ),
   (
     null,
@@ -33,22 +33,26 @@ values
     'Sản phẩm còn sơ sài ({{avgTotal}}/100 điểm), nhóm cần bám sát nguyên tác văn học hơn và rà soát lại quy trình thiết kế kỹ thuật – nghệ thuật.',
     '{{overview}} Điểm sáng nổi bật của {{groupShortName}} là {{strengthText}} ({{strongestCode}}: {{strongestAvg}}/{{strongestMax}}đ). Để sản phẩm hoàn hảo hơn khi trưng bày/lan tỏa trên Padlet lớp, nhóm cần lưu ý cải thiện thêm về {{improveText}} ({{weakestCode}}: {{weakestAvg}}/{{weakestMax}}đ).'
   )
-on conflict (session_id, tier) do nothing;
+on conflict (tier) where session_id is null do nothing;
 
--- 2. Seed Lớp 12A17, 5 groups, initial scoring session, and 5 rubric criteria owned by the first SUPER_ADMIN/TEACHER profile
+-- 2. Seed Lớp 12A17, 5 nhóm STEAM, phiên chấm DRAFT -> cài Rubric -> kiểm tra tổng 100 -> OPEN
 do $$
 declare
   v_owner_id uuid;
   v_class_id uuid := '11111111-1111-4111-8111-111111111217';
   v_session_id uuid := '22222222-2222-4222-8222-222222221217';
+  v_existing_status public.session_status;
+  v_crit_total numeric(8,2);
 begin
+  -- Chỉ chọn tài khoản đang hoạt động (is_active = true)
   select id into v_owner_id
   from public.profiles
+  where is_active = true
   order by case when system_role = 'SUPER_ADMIN' then 0 else 1 end, created_at asc
   limit 1;
 
   if v_owner_id is null then
-    raise notice 'No profile found yet; skipping class/session seed until first user signs up.';
+    raise notice 'No active profile found yet; skipping class/session seed until first user signs up.';
     return;
   end if;
 
@@ -66,7 +70,7 @@ begin
   values (v_class_id, v_owner_id, 'TEACHER')
   on conflict (class_id, user_id) do nothing;
 
-  -- Seed 5 groups from legacy system
+  -- Seed 5 nhóm STEAM mặc định
   insert into public.groups (class_id, code, name, project_type, project_title, art_strength, art_improve, display_order)
   values
     (v_class_id, 'G1', 'Nhóm 1: Tranh vẽ nghệ thuật', 'Tranh vẽ nghệ thuật', 'Bông áo cưới (Bình Nguyên Lộc)',
@@ -86,17 +90,22 @@ begin
       'sự liền mạch trong kịch bản chuyển thể, âm lượng giọng hát/lời thoại và khả năng làm chủ sân khấu', 5)
   on conflict (class_id, code) do nothing;
 
-  -- Seed initial scoring session
-  insert into public.scoring_sessions (id, class_id, title, description, status, created_by)
-  values (
-    v_session_id,
-    v_class_id,
-    'Đợt báo cáo Dự án STEAM Ngữ Văn 12 — Lớp 12A17',
-    'Đánh giá 05 nhóm chuyển thể tác phẩm văn học TP.HCM theo Rubric 100 điểm',
-    'OPEN',
-    v_owner_id
-  )
-  on conflict (id) do nothing;
+  select status into v_existing_status
+  from public.scoring_sessions
+  where id = v_session_id;
+
+  -- Tạo phiên ở trạng thái DRAFT trước để tuân thủ trigger guard_rubric_immutability
+  if v_existing_status is null then
+    insert into public.scoring_sessions (id, class_id, title, description, status, created_by)
+    values (
+      v_session_id,
+      v_class_id,
+      'Đợt báo cáo Dự án STEAM Ngữ Văn 12 — Lớp 12A17',
+      'Đánh giá 05 nhóm chuyển thể tác phẩm văn học TP.HCM theo Rubric 100 điểm',
+      'DRAFT',
+      v_owner_id
+    );
+  end if;
 
   insert into public.session_settings (
     session_id, teacher_weight_enabled, teacher_weight_multiplier,
@@ -110,40 +119,56 @@ begin
   values (v_session_id, v_owner_id, 'TEACHER', true)
   on conflict (session_id, user_id) do nothing;
 
-  -- Seed exact 5 Rubric Criteria (Total = 100)
-  insert into public.rubric_criteria (
-    session_id, code, name, description, max_score, default_score, strength_phrase, improve_phrase, display_order, is_required
-  )
-  values
-    (v_session_id, 'TC1', 'Giá trị Chuyển thể Văn học & Bản sắc TP.HCM',
-      'Bám sát nguyên tác, chuyển dịch sáng tạo sang ngôn ngữ mới, làm nổi bật văn hóa & con người TP.HCM.',
-      35, 28,
-      'khả năng giải mã sâu sắc "linh hồn" nguyên tác, làm bật lên hơi thở văn hóa và vẻ đẹp con người Thành phố Hồ Chí Minh',
-      'việc khai thác chiều sâu tư tưởng của nguyên tác văn học và làm rõ nét đặc trưng vùng đất Sài Gòn – TP.HCM',
-      1, true),
-    (v_session_id, 'TC2', 'Chất lượng Nghệ thuật & Kỹ thuật STEAM',
-      'Tính thẩm mỹ, tỷ lệ hình học, ánh sáng, âm thanh, vật liệu tái chế và kỹ năng tạo hình/biểu diễn.',
-      30, 24,
-      'chất lượng tạo hình và kỹ thuật STEAM ấn tượng, vận dụng nhuần nhuyễn ',
-      'chất lượng nghệ thuật và kỹ thuật STEAM, đặc biệt là ',
-      2, true),
-    (v_session_id, 'TC3', 'Ứng dụng Công nghệ số, AI & Bản quyền',
-      'Khai thác AI hợp lý trong sản phẩm học tập, kiểm chứng thông tin, tích hợp mã QR/hồ sơ số và tuân thủ Luật SHTT.',
-      15, 12,
-      'tư duy làm chủ công nghệ số và GenAI minh bạch, tích hợp mã QR mượt mà và tuân thủ nghiêm túc Luật Sở hữu trí tuệ',
-      'việc ứng dụng công cụ số, hoàn thiện Nhật ký sử dụng AI (AI Logbook) và đối chiếu kiểm chứng thông tin',
-      3, true),
-    (v_session_id, 'TC4', 'Thuyết trình & Phản biện Báo cáo',
-      'Trình bày tự tin, mạch lạc ý đồ nghệ thuật và trả lời thuyết phục câu hỏi phản biện.',
-      10, 8,
-      'phong thái thuyết trình tự tin, mạch lạc, lý giải thuyết phục ý đồ nghệ thuật và phản biện sắc bén',
-      'kỹ năng thuyết trình trực quan, kết nối chặt chẽ giữa sản phẩm với nguyên tác và sự chủ động khi phản biện',
-      4, true),
-    (v_session_id, 'TC5', 'Hợp tác nhóm & Hồ sơ quá trình',
-      'Phân công đồng đều giữa các thành viên, hồ sơ Google Drive đầy đủ PHT 1, PHT 2, PHT 3.',
-      10, 8,
-      'tinh thần hợp tác nhóm đồng đều, phân công khoa học và hồ sơ học tập số trên Google Drive chỉn chu',
-      'sự phối hợp đồng đều giữa các ban chuyên môn và tính đầy đủ của minh chứng quá trình trên Google Drive',
-      5, true)
-  on conflict (session_id, code) do nothing;
+  -- Chỉ chèn Rubric khi phiên đang DRAFT
+  if coalesce(v_existing_status, 'DRAFT') = 'DRAFT' then
+    insert into public.rubric_criteria (
+      session_id, code, name, description, max_score, default_score, strength_phrase, improve_phrase, display_order, is_required
+    )
+    values
+      (v_session_id, 'TC1', 'Giá trị Chuyển thể Văn học & Bản sắc TP.HCM',
+        'Bám sát nguyên tác, chuyển dịch sáng tạo sang ngôn ngữ mới, làm nổi bật văn hóa & con người TP.HCM.',
+        35, 28,
+        'khả năng giải mã sâu sắc "linh hồn" nguyên tác, làm bật lên hơi thở văn hóa và vẻ đẹp con người Thành phố Hồ Chí Minh',
+        'việc khai thác chiều sâu tư tưởng của nguyên tác văn học và làm rõ nét đặc trưng vùng đất Sài Gòn – TP.HCM',
+        1, true),
+      (v_session_id, 'TC2', 'Chất lượng Nghệ thuật & Kỹ thuật STEAM',
+        'Tính thẩm mỹ, tỷ lệ hình học, ánh sáng, âm thanh, vật liệu tái chế và kỹ năng tạo hình/biểu diễn.',
+        30, 24,
+        'chất lượng tạo hình và kỹ thuật STEAM ấn tượng, vận dụng nhuần nhuyễn ',
+        'chất lượng nghệ thuật và kỹ thuật STEAM, đặc biệt là ',
+        2, true),
+      (v_session_id, 'TC3', 'Ứng dụng Công nghệ số, AI & Bản quyền',
+        'Khai thác AI hợp lý trong sản phẩm học tập, kiểm chứng thông tin, tích hợp mã QR/hồ sơ số và tuân thủ Luật SHTT.',
+        15, 12,
+        'tư duy làm chủ công nghệ số và GenAI minh bạch, tích hợp mã QR mượt mà và tuân thủ nghiêm túc Luật Sở hữu trí tuệ',
+        'việc ứng dụng công cụ số, hoàn thiện Nhật ký sử dụng AI (AI Logbook) và đối chiếu kiểm chứng thông tin',
+        3, true),
+      (v_session_id, 'TC4', 'Thuyết trình & Phản biện Báo cáo',
+        'Trình bày tự tin, mạch lạc ý đồ nghệ thuật và trả lời thuyết phục câu hỏi phản biện.',
+        10, 8,
+        'phong thái thuyết trình tự tin, mạch lạc, lý giải thuyết phục ý đồ nghệ thuật và phản biện sắc bén',
+        'kỹ năng thuyết trình trực quan, kết nối chặt chẽ giữa sản phẩm với nguyên tác và sự chủ động khi phản biện',
+        4, true),
+      (v_session_id, 'TC5', 'Hợp tác nhóm & Hồ sơ quá trình',
+        'Phân công đồng đều giữa các thành viên, hồ sơ Google Drive đầy đủ PHT 1, PHT 2, PHT 3.',
+        10, 8,
+        'tinh thần hợp tác nhóm đồng đều, phân công khoa học và hồ sơ học tập số trên Google Drive chỉn chu',
+        'sự phối hợp đồng đều giữa các ban chuyên môn và tính đầy đủ của minh chứng quá trình trên Google Drive',
+        5, true)
+    on conflict (session_id, code) do nothing;
+
+    select coalesce(sum(max_score), 0) into v_crit_total
+    from public.rubric_criteria
+    where session_id = v_session_id;
+
+    if v_crit_total <> 100 then
+      raise exception 'SEED_VALIDATION_ERROR: Tổng điểm Rubric mẫu phải bằng 100 (hiện tại: %).', v_crit_total;
+    end if;
+
+    -- Chuyển sang OPEN sau khi cấu hình Rubric & Settings hoàn tất
+    perform set_config('app.allow_session_status_change', 'true', true);
+    update public.scoring_sessions
+    set status = 'OPEN'
+    where id = v_session_id and status = 'DRAFT';
+  end if;
 end $$;

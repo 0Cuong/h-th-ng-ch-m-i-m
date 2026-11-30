@@ -68,9 +68,37 @@ export function getLocalDB(): Promise<IDBPDatabase<ScoringDBSchema>> {
           db.createObjectStore('preferences', { keyPath: 'id' });
         }
       },
+      blocked() {
+        console.warn('[IndexedDB] Upgrade bị chặn bởi tab khác đang mở.');
+      },
+      blocking() {
+        dbPromise = null;
+      },
+      terminated() {
+        dbPromise = null;
+      },
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;
+}
+
+export async function probeIndexedDB(): Promise<{ available: boolean; message: string }> {
+  try {
+    if (typeof indexedDB === 'undefined') {
+      return { available: false, message: 'Trình duyệt không hỗ trợ IndexedDB' };
+    }
+    const db = await getLocalDB();
+    await db.count('pending_submissions');
+    return { available: true, message: 'IndexedDB sẵn sàng' };
+  } catch (err) {
+    return {
+      available: false,
+      message: err instanceof Error ? err.message : 'Không thể mở IndexedDB (Private mode / Quota)',
+    };
+  }
 }
 
 export async function saveDraft(draft: OfflineDraft): Promise<void> {
@@ -86,6 +114,23 @@ export async function loadDraft(key: string): Promise<OfflineDraft | undefined> 
 export async function deleteDraft(key: string): Promise<void> {
   const db = await getLocalDB();
   await db.delete('drafts', key);
+}
+
+/**
+ * Atomically saves a pending offline submission AND removes the local form draft
+ * inside one IndexedDB readwrite transaction so neither can diverge on crash.
+ */
+export async function enqueueAndClearDraftTx(
+  item: PendingSubmission,
+  draftKey?: string,
+): Promise<void> {
+  const db = await getLocalDB();
+  const tx = db.transaction(['pending_submissions', 'drafts'], 'readwrite');
+  await tx.objectStore('pending_submissions').put(item);
+  if (draftKey) {
+    await tx.objectStore('drafts').delete(draftKey);
+  }
+  await tx.done;
 }
 
 export async function listPendingSubmissions(): Promise<PendingSubmission[]> {
@@ -130,5 +175,45 @@ export async function savePreferences(prefs: UserPreferencesRecord): Promise<voi
     await db.put('preferences', prefs);
   } catch {
     // Ignore storage quota / private mode error cleanly
+  }
+}
+
+/**
+ * Cross-tab lease lock to prevent two open browser tabs from flushing the offline queue concurrently.
+ */
+export async function withQueueSyncLease<T>(fn: () => Promise<T>): Promise<T | null> {
+  if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+    return navigator.locks.request(
+      'steam_van12_queue_sync',
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) return null;
+        return fn();
+      },
+    );
+  }
+
+  const LEASE_KEY = 'steam_van12_sync_lease';
+  const now = Date.now();
+  try {
+    const raw = localStorage.getItem(LEASE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { expiresAt: number };
+      if (parsed.expiresAt > now) {
+        return null;
+      }
+    }
+    const token = `${now}_${Math.random().toString(36).slice(2, 8)}`;
+    localStorage.setItem(LEASE_KEY, JSON.stringify({ token, expiresAt: now + 30_000 }));
+    try {
+      return await fn();
+    } finally {
+      const current = localStorage.getItem(LEASE_KEY);
+      if (current && current.includes(token)) {
+        localStorage.removeItem(LEASE_KEY);
+      }
+    }
+  } catch {
+    return fn();
   }
 }

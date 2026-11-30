@@ -22,6 +22,15 @@ export class AppError extends Error {
 export function classifyError(err: unknown): AppError {
   if (err instanceof AppError) return err;
 
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return new AppError(
+      'TIMEOUT_ERROR',
+      'Yêu cầu quá thời gian chờ hoặc đã bị hủy. Vui lòng thử lại.',
+      err.message,
+      true,
+    );
+  }
+
   const rawMsg =
     err instanceof Error
       ? err.message
@@ -30,6 +39,20 @@ export function classifyError(err: unknown): AppError {
         : String(err);
 
   const msgLower = rawMsg.toLowerCase();
+
+  if (
+    msgLower.includes('aborterror') ||
+    msgLower.includes('timeout') ||
+    msgLower.includes('timed out') ||
+    msgLower.includes('signal is aborted')
+  ) {
+    return new AppError(
+      'TIMEOUT_ERROR',
+      'Kết nối máy chủ vượt quá thời gian chờ. Dữ liệu nháp vẫn được giữ an toàn trên thiết bị.',
+      rawMsg,
+      true,
+    );
+  }
 
   if (
     msgLower.includes('failed to fetch') ||
@@ -45,7 +68,13 @@ export function classifyError(err: unknown): AppError {
     );
   }
 
-  if (msgLower.includes('auth_error') || msgLower.includes('invalid login') || msgLower.includes('jwt') || msgLower.includes('session')) {
+  if (
+    msgLower.includes('auth_error') ||
+    msgLower.includes('invalid login') ||
+    msgLower.includes('jwt') ||
+    msgLower.includes('refresh_token') ||
+    msgLower.includes('not authenticated')
+  ) {
     return new AppError(
       'AUTH_ERROR',
       rawMsg.replace(/^AUTH_ERROR:\s*/i, '') || 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.',
@@ -54,7 +83,11 @@ export function classifyError(err: unknown): AppError {
     );
   }
 
-  if (msgLower.includes('permission_error') || msgLower.includes('row-level security') || msgLower.includes('permission denied')) {
+  if (
+    msgLower.includes('permission_error') ||
+    msgLower.includes('row-level security') ||
+    msgLower.includes('permission denied')
+  ) {
     return new AppError(
       'PERMISSION_ERROR',
       rawMsg.replace(/^PERMISSION_ERROR:\s*/i, '') || 'Bạn không có quyền thực hiện thao tác này.',
@@ -63,10 +96,24 @@ export function classifyError(err: unknown): AppError {
     );
   }
 
-  if (msgLower.includes('validation_error') || msgLower.includes('violates check constraint') || msgLower.includes('conflict')) {
+  if (
+    msgLower.startsWith('conflict:') ||
+    msgLower.includes('conflict:') ||
+    msgLower.includes('đã gửi phiếu') ||
+    msgLower.includes('duplicate key value violates unique constraint')
+  ) {
+    return new AppError(
+      'CONFLICT',
+      rawMsg.replace(/^CONFLICT:\s*/i, '') || 'Dữ liệu xung đột với bản ghi đã tồn tại trên máy chủ.',
+      rawMsg,
+      false,
+    );
+  }
+
+  if (msgLower.includes('validation_error') || msgLower.includes('violates check constraint')) {
     return new AppError(
       'VALIDATION_ERROR',
-      rawMsg.replace(/^(VALIDATION_ERROR|CONFLICT):\s*/i, ''),
+      rawMsg.replace(/^VALIDATION_ERROR:\s*/i, ''),
       rawMsg,
       false,
     );
@@ -99,7 +146,7 @@ export function classifyError(err: unknown): AppError {
     );
   }
 
-  if (msgLower.includes('pgrst') || msgLower.includes('postgres') || msgLower.includes('duplicate key')) {
+  if (msgLower.includes('pgrst') || msgLower.includes('postgres')) {
     return new AppError(
       'DATABASE_ERROR',
       'Lỗi thao tác cơ sở dữ liệu. Vui lòng kiểm tra dữ liệu và thử lại.',

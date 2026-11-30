@@ -72,7 +72,10 @@ export const DashboardPage: React.FC = () => {
     [bundleQuery.data?.criteria, isCloudReady, sandbox.criteria],
   );
   const activeBallots = useMemo(
-    () => (isCloudReady ? ballotsQuery.data ?? [] : sandbox.ballots),
+    () =>
+      (isCloudReady ? ballotsQuery.data ?? [] : sandbox.ballots).filter(
+        (b) => b.status !== 'VOIDED' && !b.voided_at,
+      ),
     [ballotsQuery.data, isCloudReady, sandbox.ballots],
   );
   const activeSettings = useMemo(

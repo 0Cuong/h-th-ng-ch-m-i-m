@@ -17,6 +17,7 @@ import {
   Menu,
   Monitor,
   Moon,
+  RefreshCw,
   Settings,
   Shield,
   SlidersHorizontal,
@@ -30,6 +31,7 @@ import { APP_CONFIG } from '@/app/app-config';
 import { PWAInstallButton } from '@/components/common/PWAInstallButton';
 import { OfflineNoticeBanner } from '@/components/ui/Primitives';
 import { useAuth } from '@/features/authentication/auth-context';
+import { hasSystemCapability } from '@/lib/auth/capabilities';
 import { ROLE_LABELS } from '@/services/supabase-api';
 import { useApp } from '@/stores/app-context';
 import type { ThemeMode } from '@/types/domain';
@@ -43,7 +45,7 @@ interface NavItem {
 
 const ROUTE_TITLES: Record<string, string> = {
   '/': 'Tổng quan',
-  '/sandbox': 'Thực hành Rubric Cục bộ',
+  '/sandbox': 'Chấm thử cục bộ',
   '/scoring': 'Chấm điểm trực tuyến',
   '/results': 'Kết quả & Nhận xét',
   '/leaderboard': 'Bảng xếp hạng',
@@ -69,29 +71,92 @@ const ROUTE_TITLES: Record<string, string> = {
 
 export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
   const location = useLocation();
-  const { profile, status: authStatus, signOut, hasRole } = useAuth();
+  const { profile, status: authStatus, signOut, refreshProfile } = useAuth();
   const { theme, setTheme, realtimeState, isOnline, pendingSubmissions } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const isAdminOrTeacher = hasRole(['SUPER_ADMIN', 'ADMIN', 'TEACHER']);
+  const isCloudUnconfigured = !APP_CONFIG.isSupabaseConfigured;
+  const isAuthenticated = APP_CONFIG.isSupabaseConfigured && authStatus === 'AUTHENTICATED' && Boolean(profile?.is_active);
+  const role = profile?.system_role;
+  const canScoreCloud = isAuthenticated && hasSystemCapability(role, 'SCORE_CLOUD');
+  const scoringRoute = canScoreCloud ? '/scoring' : '/sandbox';
 
   const navItems = useMemo<NavItem[]>(() => {
     const items: NavItem[] = [
       { to: '/', label: 'Tổng quan', icon: <LayoutDashboard className="w-4 h-4" />, section: 'main' },
-      { to: '/sandbox', label: 'Chấm thử Rubric 12A17', icon: <ClipboardCheck className="w-4 h-4" />, section: 'main' },
-      { to: '/scoring', label: 'Chấm điểm Cloud', icon: <ListChecks className="w-4 h-4" />, section: 'main' },
+      { to: '/sandbox', label: 'Chấm thử cục bộ', icon: <ClipboardCheck className="w-4 h-4" />, section: 'main' },
+    ];
+
+    if (isCloudUnconfigured || canScoreCloud) {
+      items.push({
+        to: '/scoring',
+        label: 'Chấm điểm Cloud',
+        icon: <ListChecks className="w-4 h-4" />,
+        section: 'main',
+      });
+    }
+
+    items.push(
       { to: '/results', label: 'Kết quả & Nhận xét', icon: <BarChart3 className="w-4 h-4" />, section: 'main' },
       { to: '/leaderboard', label: 'Bảng xếp hạng', icon: <Trophy className="w-4 h-4" />, section: 'main' },
       { to: '/history', label: 'Lịch sử phiếu', icon: <History className="w-4 h-4" />, section: 'main' },
       { to: '/reports', label: 'Báo cáo & Export', icon: <FileSpreadsheet className="w-4 h-4" />, section: 'main' },
-
       { to: '/classes', label: 'Lớp học', icon: <BookOpen className="w-4 h-4" />, section: 'manage' },
       { to: '/groups', label: 'Nhóm dự án', icon: <Users className="w-4 h-4" />, section: 'manage' },
       { to: '/sessions', label: 'Phiên chấm', icon: <SlidersHorizontal className="w-4 h-4" />, section: 'manage' },
-      { to: '/rubric', label: 'Rubric & Nhận xét', icon: <ListChecks className="w-4 h-4" />, section: 'manage' },
-      { to: '/storage', label: 'Tài liệu dự án', icon: <FolderOpen className="w-4 h-4" />, section: 'manage' },
+    );
 
-      { to: '/migration', label: 'Nhập dữ liệu cũ', icon: <ArchiveRestore className="w-4 h-4" />, section: 'system' },
+    if (isCloudUnconfigured || (isAuthenticated && hasSystemCapability(role, 'MANAGE_RUBRIC'))) {
+      items.push({
+        to: '/rubric',
+        label: 'Rubric & Nhận xét',
+        icon: <ListChecks className="w-4 h-4" />,
+        section: 'manage',
+      });
+    }
+
+    items.push({
+      to: '/storage',
+      label: 'Tài liệu dự án',
+      icon: <FolderOpen className="w-4 h-4" />,
+      section: 'manage',
+    });
+
+    if (isCloudUnconfigured || (isAuthenticated && hasSystemCapability(role, 'MANAGE_USERS'))) {
+      items.push({
+        to: '/users',
+        label: 'Người dùng',
+        icon: <UserCheck className="w-4 h-4" />,
+        section: 'manage',
+      });
+    }
+
+    items.push({
+      to: '/roles',
+      label: 'Phân quyền',
+      icon: <Shield className="w-4 h-4" />,
+      section: 'manage',
+    });
+
+    if (isCloudUnconfigured || (isAuthenticated && hasSystemCapability(role, 'IMPORT_LEGACY'))) {
+      items.push({
+        to: '/migration',
+        label: 'Nhập dữ liệu cũ',
+        icon: <ArchiveRestore className="w-4 h-4" />,
+        section: 'system',
+      });
+    }
+
+    if (isCloudUnconfigured || (isAuthenticated && hasSystemCapability(role, 'VIEW_AUDIT_LOGS'))) {
+      items.push({
+        to: '/audit',
+        label: 'Audit Logs',
+        icon: <History className="w-4 h-4" />,
+        section: 'system',
+      });
+    }
+
+    items.push(
       {
         to: '/recovery',
         label: `Hàng đợi (${pendingSubmissions.length})`,
@@ -100,20 +165,10 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
       },
       { to: '/status', label: 'Trạng thái hệ thống', icon: <Activity className="w-4 h-4" />, section: 'system' },
       { to: '/settings', label: 'Cài đặt', icon: <Settings className="w-4 h-4" />, section: 'system' },
-    ];
-
-    if (isAdminOrTeacher || !APP_CONFIG.isSupabaseConfigured) {
-      items.splice(
-        12,
-        0,
-        { to: '/users', label: 'Người dùng', icon: <UserCheck className="w-4 h-4" />, section: 'manage' },
-        { to: '/roles', label: 'Phân quyền', icon: <Shield className="w-4 h-4" />, section: 'manage' },
-        { to: '/audit', label: 'Audit Logs', icon: <History className="w-4 h-4" />, section: 'system' },
-      );
-    }
+    );
 
     return items;
-  }, [isAdminOrTeacher, pendingSubmissions.length]);
+  }, [canScoreCloud, isAuthenticated, isCloudUnconfigured, pendingSubmissions.length, role]);
 
   const currentTitle =
     ROUTE_TITLES[location.pathname] ||
@@ -214,6 +269,19 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
                 <LogOut className="w-4 h-4" />
               </button>
             </div>
+          ) : authStatus === 'PROFILE_ERROR' ? (
+            <button
+              type="button"
+              onClick={() => void refreshProfile()}
+              className="flex items-center justify-center gap-2 w-full py-2 px-3 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 font-semibold"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Tải lại hồ sơ
+            </button>
+          ) : authStatus === 'INITIALIZING' || authStatus === 'AUTHENTICATING' || authStatus === 'PROFILE_LOADING' ? (
+            <div className="py-2 px-3 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 text-center font-medium">
+              Đang xác thực...
+            </div>
           ) : (
             <Link
               to="/login"
@@ -228,7 +296,6 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
 
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar (3 zones cleanly aligned) */}
         <header className="no-print h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 lg:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -279,7 +346,7 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
             </button>
 
             <Link
-              to="/sandbox"
+              to={scoringRoute}
               className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-600 text-white text-xs font-semibold whitespace-nowrap transition-colors"
             >
               Mở bảng chấm
@@ -287,7 +354,6 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
           </div>
         </header>
 
-        {/* Main Viewport */}
         <main className="flex-1 px-4 lg:px-8 py-6 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
           <OfflineNoticeBanner />
           {children}
@@ -321,14 +387,14 @@ export const AppShell: React.FC<{ children: ReactNode }> = ({ children }) => {
         </div>
       )}
 
-      {/* Mobile Bottom Navigation (compact <= 15% height) */}
+      {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Điều hướng di động"
         className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid grid-cols-4"
       >
         {[
           { to: '/', label: 'Tổng quan', icon: <LayoutDashboard className="w-4 h-4" /> },
-          { to: '/sandbox', label: 'Chấm điểm', icon: <ClipboardCheck className="w-4 h-4" /> },
+          { to: scoringRoute, label: 'Chấm điểm', icon: <ClipboardCheck className="w-4 h-4" /> },
           { to: '/results', label: 'Kết quả', icon: <BarChart3 className="w-4 h-4" /> },
           { to: '/history', label: 'Lịch sử', icon: <History className="w-4 h-4" /> },
         ].map((item) => {

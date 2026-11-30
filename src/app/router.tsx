@@ -1,135 +1,178 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, type ComponentType } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { APP_CONFIG } from '@/app/app-config';
+import { AppErrorBoundary } from '@/app/error-boundary';
 import { AppShell } from '@/components/layout/AppShell';
-import { SkeletonBlock } from '@/components/ui/Primitives';
+import { InlineAlert, SkeletonBlock } from '@/components/ui/Primitives';
 import { useAuth } from '@/features/authentication/auth-context';
+import { hasSystemCapability, type AppCapability } from '@/lib/auth/capabilities';
 import type { SystemRole } from '@/types/domain';
 
-const DashboardPage = lazy(() =>
+function lazyWithRetry<T extends ComponentType<Record<string, never>>>(
+  importer: () => Promise<{ default: T }>,
+) {
+  return lazy(async () => {
+    try {
+      return await importer();
+    } catch (err) {
+      if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
+        const marker = 'steam_chunk_reload_once';
+        if (!sessionStorage.getItem(marker)) {
+          sessionStorage.setItem(marker, '1');
+          window.location.reload();
+        }
+      }
+      throw err;
+    }
+  });
+}
+
+const DashboardPage = lazyWithRetry(() =>
   import('@/features/dashboard/DashboardPage').then((m) => ({ default: m.DashboardPage })),
 );
-const SandboxScoringPage = lazy(() =>
+const SandboxScoringPage = lazyWithRetry(() =>
   import('@/features/scoring/SandboxScoringPage').then((m) => ({ default: m.SandboxScoringPage })),
 );
-const CloudScoringPage = lazy(() =>
+const CloudScoringPage = lazyWithRetry(() =>
   import('@/features/scoring/CloudScoringPage').then((m) => ({ default: m.CloudScoringPage })),
 );
-const ResultsPage = lazy(() =>
+const ResultsPage = lazyWithRetry(() =>
   import('@/features/results/ResultsAndLeaderboardPages').then((m) => ({ default: m.ResultsPage })),
 );
-const LeaderboardPage = lazy(() =>
+const LeaderboardPage = lazyWithRetry(() =>
   import('@/features/results/ResultsAndLeaderboardPages').then((m) => ({
     default: m.LeaderboardPage,
   })),
 );
-const BallotHistoryPage = lazy(() =>
+const BallotHistoryPage = lazyWithRetry(() =>
   import('@/features/history/HistoryAndDetailPages').then((m) => ({
     default: m.BallotHistoryPage,
   })),
 );
-const BallotDetailsPage = lazy(() =>
+const BallotDetailsPage = lazyWithRetry(() =>
   import('@/features/history/HistoryAndDetailPages').then((m) => ({
     default: m.BallotDetailsPage,
   })),
 );
-const ReportsPage = lazy(() =>
+const ReportsPage = lazyWithRetry(() =>
   import('@/features/reports/ReportsPage').then((m) => ({ default: m.ReportsPage })),
 );
-const LegacyMigrationPage = lazy(() =>
+const LegacyMigrationPage = lazyWithRetry(() =>
   import('@/features/history/LegacyMigrationPage').then((m) => ({
     default: m.LegacyMigrationPage,
   })),
 );
-const ClassesPage = lazy(() =>
+const ClassesPage = lazyWithRetry(() =>
   import('@/features/classes/ClassesAndGroupsPages').then((m) => ({ default: m.ClassesPage })),
 );
-const ClassDetailsPage = lazy(() =>
+const ClassDetailsPage = lazyWithRetry(() =>
   import('@/features/classes/ClassesAndGroupsPages').then((m) => ({
     default: m.ClassDetailsPage,
   })),
 );
-const GroupsPage = lazy(() =>
+const GroupsPage = lazyWithRetry(() =>
   import('@/features/classes/ClassesAndGroupsPages').then((m) => ({ default: m.GroupsPage })),
 );
-const GroupDetailsPage = lazy(() =>
+const GroupDetailsPage = lazyWithRetry(() =>
   import('@/features/classes/ClassesAndGroupsPages').then((m) => ({
     default: m.GroupDetailsPage,
   })),
 );
-const SessionsPage = lazy(() =>
+const SessionsPage = lazyWithRetry(() =>
   import('@/features/sessions/SessionsPages').then((m) => ({ default: m.SessionsPage })),
 );
-const CreateSessionPage = lazy(() =>
+const CreateSessionPage = lazyWithRetry(() =>
   import('@/features/sessions/SessionsPages').then((m) => ({ default: m.CreateSessionPage })),
 );
-const SessionDetailsPage = lazy(() =>
+const SessionDetailsPage = lazyWithRetry(() =>
   import('@/features/sessions/SessionsPages').then((m) => ({ default: m.SessionDetailsPage })),
 );
-const RubricManagementPage = lazy(() =>
+const RubricManagementPage = lazyWithRetry(() =>
   import('@/features/rubric/RubricManagementPage').then((m) => ({
     default: m.RubricManagementPage,
   })),
 );
-const UsersPage = lazy(() =>
+const UsersPage = lazyWithRetry(() =>
   import('@/features/users/AdminAndSystemPages').then((m) => ({ default: m.UsersPage })),
 );
-const RolesPermissionsPage = lazy(() =>
+const RolesPermissionsPage = lazyWithRetry(() =>
   import('@/features/users/AdminAndSystemPages').then((m) => ({
     default: m.RolesPermissionsPage,
   })),
 );
-const StorageAttachmentsPage = lazy(() =>
+const StorageAttachmentsPage = lazyWithRetry(() =>
   import('@/features/users/AdminAndSystemPages').then((m) => ({
     default: m.StorageAttachmentsPage,
   })),
 );
-const AuditLogsPage = lazy(() =>
+const AuditLogsPage = lazyWithRetry(() =>
   import('@/features/users/AdminAndSystemPages').then((m) => ({ default: m.AuditLogsPage })),
 );
-const SettingsPage = lazy(() =>
+const SettingsPage = lazyWithRetry(() =>
   import('@/features/users/AdminAndSystemPages').then((m) => ({ default: m.SettingsPage })),
 );
-const SystemStatusPage = lazy(() =>
+const SystemStatusPage = lazyWithRetry(() =>
   import('@/features/users/AdminAndSystemPages').then((m) => ({ default: m.SystemStatusPage })),
 );
-const RecoveryQueuePage = lazy(() =>
+const RecoveryQueuePage = lazyWithRetry(() =>
   import('@/features/users/AdminAndSystemPages').then((m) => ({ default: m.RecoveryQueuePage })),
 );
-const UnauthorizedPage = lazy(() =>
+const UnauthorizedPage = lazyWithRetry(() =>
   import('@/features/users/AdminAndSystemPages').then((m) => ({ default: m.UnauthorizedPage })),
 );
-const NotFoundPage = lazy(() =>
+const NotFoundPage = lazyWithRetry(() =>
   import('@/features/users/AdminAndSystemPages').then((m) => ({ default: m.NotFoundPage })),
 );
-const LoginPage = lazy(() =>
+const LoginPage = lazyWithRetry(() =>
   import('@/features/authentication/AuthPages').then((m) => ({ default: m.LoginPage })),
 );
-const RegisterPage = lazy(() =>
+const RegisterPage = lazyWithRetry(() =>
   import('@/features/authentication/AuthPages').then((m) => ({ default: m.RegisterPage })),
 );
-const ForgotPasswordPage = lazy(() =>
+const ForgotPasswordPage = lazyWithRetry(() =>
   import('@/features/authentication/AuthPages').then((m) => ({ default: m.ForgotPasswordPage })),
 );
-const ProfilePage = lazy(() =>
+const ProfilePage = lazyWithRetry(() =>
   import('@/features/authentication/AuthPages').then((m) => ({ default: m.ProfilePage })),
 );
 
 const RoleGuard: React.FC<{
-  allowedRoles: SystemRole[];
+  allowedRoles?: SystemRole[];
+  capability?: AppCapability;
   children: React.ReactElement;
-}> = ({ allowedRoles, children }) => {
-  const { status, hasRole } = useAuth();
+}> = ({ allowedRoles, capability, children }) => {
+  const { status, profile, authError, hasRole, refreshProfile } = useAuth();
   if (!APP_CONFIG.isSupabaseConfigured) {
     return children;
   }
-  if (status === 'LOADING') {
+  if (status === 'INITIALIZING' || status === 'AUTHENTICATING' || status === 'PROFILE_LOADING') {
     return <SkeletonBlock rows={4} />;
   }
-  if (status !== 'AUTHENTICATED') {
+  if (status === 'PROFILE_ERROR') {
+    return (
+      <InlineAlert
+        variant="error"
+        title="Không thể tải hồ sơ tài khoản"
+        description={authError ?? 'Không thể xác minh quyền truy cập từ cơ sở dữ liệu.'}
+        action={
+          <button
+            type="button"
+            onClick={() => void refreshProfile()}
+            className="px-3 py-1.5 rounded-lg bg-red-700 text-white text-xs font-semibold hover:bg-red-600"
+          >
+            Thử tải lại
+          </button>
+        }
+      />
+    );
+  }
+  if (status !== 'AUTHENTICATED' || !profile || !profile.is_active) {
     return <Navigate to="/login" replace />;
   }
-  if (!hasRole(allowedRoles)) {
+  if (allowedRoles && !hasRole(allowedRoles)) {
+    return <Navigate to="/unauthorized" replace />;
+  }
+  if (capability && !hasSystemCapability(profile.system_role, capability)) {
     return <Navigate to="/unauthorized" replace />;
   }
   return children;
@@ -138,67 +181,83 @@ const RoleGuard: React.FC<{
 export const AppRouter: React.FC = () => (
   <HashRouter>
     <AppShell>
-      <Suspense fallback={<SkeletonBlock rows={5} />}>
-        <Routes>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/sandbox" element={<SandboxScoringPage />} />
-          <Route path="/scoring" element={<CloudScoringPage />} />
-          <Route path="/scoring/:sessionId" element={<CloudScoringPage />} />
-          <Route path="/results" element={<ResultsPage />} />
-          <Route path="/leaderboard" element={<LeaderboardPage />} />
-          <Route path="/history" element={<BallotHistoryPage />} />
-          <Route path="/history/:id" element={<BallotDetailsPage />} />
-          <Route path="/reports" element={<ReportsPage />} />
-          <Route path="/migration" element={<LegacyMigrationPage />} />
+      <AppErrorBoundary variant="page">
+        <Suspense fallback={<SkeletonBlock rows={5} />}>
+          <Routes>
+            <Route path="/" element={<DashboardPage />} />
+            <Route path="/sandbox" element={<SandboxScoringPage />} />
+            <Route path="/scoring" element={<CloudScoringPage />} />
+            <Route path="/scoring/:sessionId" element={<CloudScoringPage />} />
+            <Route path="/results" element={<ResultsPage />} />
+            <Route path="/leaderboard" element={<LeaderboardPage />} />
+            <Route path="/history" element={<BallotHistoryPage />} />
+            <Route path="/history/:id" element={<BallotDetailsPage />} />
+            <Route path="/reports" element={<ReportsPage />} />
+            <Route
+              path="/migration"
+              element={
+                <RoleGuard capability="IMPORT_LEGACY">
+                  <LegacyMigrationPage />
+                </RoleGuard>
+              }
+            />
 
-          <Route path="/classes" element={<ClassesPage />} />
-          <Route path="/classes/:id" element={<ClassDetailsPage />} />
-          <Route path="/groups" element={<GroupsPage />} />
-          <Route path="/groups/:id" element={<GroupDetailsPage />} />
-          <Route path="/sessions" element={<SessionsPage />} />
-          <Route
-            path="/sessions/new"
-            element={
-              <RoleGuard allowedRoles={['SUPER_ADMIN', 'ADMIN', 'TEACHER']}>
-                <CreateSessionPage />
-              </RoleGuard>
-            }
-          />
-          <Route path="/sessions/:id" element={<SessionDetailsPage />} />
-          <Route path="/rubric" element={<RubricManagementPage />} />
-          <Route path="/storage" element={<StorageAttachmentsPage />} />
+            <Route path="/classes" element={<ClassesPage />} />
+            <Route path="/classes/:id" element={<ClassDetailsPage />} />
+            <Route path="/groups" element={<GroupsPage />} />
+            <Route path="/groups/:id" element={<GroupDetailsPage />} />
+            <Route path="/sessions" element={<SessionsPage />} />
+            <Route
+              path="/sessions/new"
+              element={
+                <RoleGuard allowedRoles={['SUPER_ADMIN', 'ADMIN', 'TEACHER']} capability="MANAGE_SESSIONS">
+                  <CreateSessionPage />
+                </RoleGuard>
+              }
+            />
+            <Route path="/sessions/:id" element={<SessionDetailsPage />} />
+            <Route
+              path="/rubric"
+              element={
+                <RoleGuard capability="MANAGE_RUBRIC">
+                  <RubricManagementPage />
+                </RoleGuard>
+              }
+            />
+            <Route path="/storage" element={<StorageAttachmentsPage />} />
 
-          <Route
-            path="/users"
-            element={
-              <RoleGuard allowedRoles={['SUPER_ADMIN', 'ADMIN']}>
-                <UsersPage />
-              </RoleGuard>
-            }
-          />
-          <Route path="/roles" element={<RolesPermissionsPage />} />
-          <Route
-            path="/audit"
-            element={
-              <RoleGuard allowedRoles={['SUPER_ADMIN', 'ADMIN']}>
-                <AuditLogsPage />
-              </RoleGuard>
-            }
-          />
-          <Route path="/recovery" element={<RecoveryQueuePage />} />
-          <Route path="/status" element={<SystemStatusPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+            <Route
+              path="/users"
+              element={
+                <RoleGuard allowedRoles={['SUPER_ADMIN', 'ADMIN']} capability="MANAGE_USERS">
+                  <UsersPage />
+                </RoleGuard>
+              }
+            />
+            <Route path="/roles" element={<RolesPermissionsPage />} />
+            <Route
+              path="/audit"
+              element={
+                <RoleGuard allowedRoles={['SUPER_ADMIN', 'ADMIN']} capability="VIEW_AUDIT_LOGS">
+                  <AuditLogsPage />
+                </RoleGuard>
+              }
+            />
+            <Route path="/recovery" element={<RecoveryQueuePage />} />
+            <Route path="/status" element={<SystemStatusPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
 
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
-          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-          <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/profile" element={<ProfilePage />} />
 
-          <Route path="/unauthorized" element={<UnauthorizedPage />} />
-          <Route path="/404" element={<NotFoundPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-        </Routes>
-      </Suspense>
+            <Route path="/unauthorized" element={<UnauthorizedPage />} />
+            <Route path="/404" element={<NotFoundPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </Suspense>
+      </AppErrorBoundary>
     </AppShell>
   </HashRouter>
 );

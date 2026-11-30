@@ -1,6 +1,6 @@
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 
 gsap.registerPlugin(useGSAP);
 
@@ -35,7 +35,6 @@ export function useStaggerReveal(
       if (reducedMotion || !containerRef.current) return;
       const targets = containerRef.current.querySelectorAll(selector);
       if (targets.length === 0) return;
-      // Cap animated items to keep large lists snappy on low-end devices
       const capped = Array.from(targets).slice(0, 12);
       gsap.fromTo(
         capped,
@@ -55,7 +54,7 @@ export function useStaggerReveal(
 }
 
 /**
- * Smoothly transitions numeric KPI counters without layout reflow.
+ * Smoothly transitions numeric KPI counters using a ref without suppressed hook deps.
  */
 export function useAnimatedCounter(
   targetValue: number,
@@ -63,24 +62,30 @@ export function useAnimatedCounter(
   decimals = 0,
 ): string {
   const [displayValue, setDisplayValue] = useState(targetValue);
+  const currentRef = useRef(targetValue);
 
   useEffect(() => {
     if (reducedMotion) {
+      currentRef.current = targetValue;
       return;
     }
-    const obj = { val: displayValue };
+    const obj = { val: currentRef.current };
     const tween = gsap.to(obj, {
       val: targetValue,
       duration: 0.35,
       ease: 'power2.out',
       onUpdate: () => {
+        currentRef.current = obj.val;
         setDisplayValue(obj.val);
+      },
+      onComplete: () => {
+        currentRef.current = targetValue;
+        setDisplayValue(targetValue);
       },
     });
     return () => {
       tween.kill();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetValue, reducedMotion]);
 
   return (reducedMotion ? targetValue : displayValue).toFixed(decimals);

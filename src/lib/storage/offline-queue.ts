@@ -1,17 +1,50 @@
 import { createIdempotencyKey } from '@/lib/utils/retry';
 import type { PendingSubmission, SyncState } from '@/types/domain';
 
+export function computeBallotPayloadHash(params: {
+  sessionId: string;
+  targetGroupId: string;
+  scores: Record<string, number>;
+  note: string;
+}): string {
+  const sortedScores = Object.keys(params.scores)
+    .sort()
+    .map((k) => `${k}:${Number(params.scores[k]).toFixed(2)}`)
+    .join('|');
+  const raw = `${params.sessionId}::${params.targetGroupId}::${sortedScores}::${params.note.trim()}`;
+  // Deterministic 53-bit FNV/cyrb hash for quick client payload comparison
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
 export function createPendingSubmission(params: {
+  ownerUserId: string;
   sessionId: string;
   targetGroupId: string;
   targetGroupName: string;
   scores: Record<string, number>;
   note: string;
+  idempotencyKey?: string;
 }): PendingSubmission {
   const now = new Date().toISOString();
   return {
     id: createIdempotencyKey('sub'),
-    idempotencyKey: createIdempotencyKey('ballot'),
+    ownerUserId: params.ownerUserId,
+    idempotencyKey: params.idempotencyKey || createIdempotencyKey('ballot'),
+    payloadHash: computeBallotPayloadHash({
+      sessionId: params.sessionId,
+      targetGroupId: params.targetGroupId,
+      scores: params.scores,
+      note: params.note,
+    }),
     sessionId: params.sessionId,
     targetGroupId: params.targetGroupId,
     targetGroupName: params.targetGroupName,
@@ -42,6 +75,17 @@ export function transitionSyncState(
 }
 
 export function shouldRetainPendingItem(item: PendingSubmission): boolean {
-  // Never discard FAILED or CONFLICT items automatically until user resolves or deletes them
+  // Retain DRAFT, PENDING_SYNC, SYNCING, FAILED, CONFLICT, AUTH_REQUIRED until synced or explicitly discarded
   return item.syncState !== 'SYNCED';
+}
+
+export function isItemOwnedByUser(item: PendingSubmission, userId: string | null | undefined): boolean {
+  if (!userId) return false;
+  // Legacy queue items written before ownerUserId existed must not silently auto-submit as a different user
+  return item.ownerUserId === userId;
+}
+
+export function isSyncableQueueItem(item: PendingSubmission, userId: string | null | undefined): boolean {
+  if (!isItemOwnedByUser(item, userId)) return false;
+  return item.syncState === 'PENDING_SYNC' || item.syncState === 'FAILED' || item.syncState === 'AUTH_REQUIRED';
 }

@@ -177,3 +177,38 @@ test('deterministic commentary highlights strongest and weakest criteria with gr
   assert.ok(g2.autoComment.includes('Nhóm 2'));
   assert.ok(g2.autoComment.includes('90.5/100'));
 });
+
+test('computeWeightedGroupStats excludes VOIDED and voided_at ballots', () => {
+  const activeBallot: BallotRecord = {
+    ...LEGACY_DEMO_BALLOTS[0],
+    id: 'active-1',
+    target_group_id: 'G1',
+    status: 'SUBMITTED',
+    voided_at: null,
+    scores: { tc1: 28, tc2: 24, tc3: 12, tc4: 8, tc5: 8 }, // 80
+  };
+  const voidedByStatus: BallotRecord = {
+    ...activeBallot,
+    id: 'voided-1',
+    status: 'VOIDED',
+    scores: { tc1: 35, tc2: 30, tc3: 15, tc4: 10, tc5: 10 }, // 100
+  };
+  const voidedByTimestamp: BallotRecord = {
+    ...activeBallot,
+    id: 'voided-2',
+    status: 'SUBMITTED',
+    voided_at: '2026-11-30T10:00:00Z',
+    scores: { tc1: 0, tc2: 0, tc3: 0, tc4: 0, tc5: 0 },
+  };
+
+  const stats = computeWeightedGroupStats({
+    groups: LEGACY_DEFAULT_GROUPS,
+    criteria: LEGACY_DEFAULT_CRITERIA,
+    ballots: [activeBallot, voidedByStatus, voidedByTimestamp],
+    settings: DEFAULT_SESSION_SETTINGS,
+  });
+
+  const g1 = stats.find((s) => s.group.id === 'G1')!;
+  assert.equal(g1.ballotCount, 1);
+  assert.equal(g1.avgTotal, 80);
+});

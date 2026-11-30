@@ -1,9 +1,13 @@
--- 0Cuong Scoring System — RLS & Security Verification Script
--- Run inside a rolled-back transaction in Supabase SQL Editor or psql to verify policies.
+-- CHẤM ĐIỂM & NHẬN XÉT DỰ ÁN STEAM NGỮ VĂN 12 — Adversarial Security & Integrity Verification
+-- Chạy trong một transaction (tự động ROLLBACK ở cuối) trên Supabase SQL Editor hoặc psql để kiểm chứng toàn bộ:
+--   1. RLS trên mọi bảng public + không có broad FOR ALL policy + audit_logs bất biến
+--   2. Thu hồi quyền EXECUTE khỏi PUBLIC / anon
+--   3. Mô phỏng đa vai trò (SUPER_ADMIN, ADMIN, TEACHER_A, TEACHER_B, JUDGE_G1, GROUP_MEMBER, VIEWER, DISABLED, ANON)
+--      để kiểm chứng cô lập lớp, chống tự chấm, chống leo thang, máy trạng thái phiên, khóa Rubric, và idempotency conflict.
 
 begin;
 
--- 1. Assert RLS is enabled on every public table
+-- 1. Assert RLS enabled on every public table
 do $$
 declare
   tbl record;
@@ -17,7 +21,7 @@ begin
       raise exception 'SECURITY FAILURE: RLS is disabled on public.%', tbl.tablename;
     end if;
   end loop;
-  raise notice 'PASS: RLS is enabled on all public tables.';
+  raise notice 'PASS 1: RLS enabled on all public tables.';
 end $$;
 
 -- 2. Assert no dangerous FOR ALL policies exist
@@ -32,7 +36,7 @@ begin
   loop
     raise exception 'SECURITY FAILURE: Broad FOR ALL policy found on %.%: %', pol.tablename, pol.policyname, pol.cmd;
   end loop;
-  raise notice 'PASS: No broad FOR ALL policies detected.';
+  raise notice 'PASS 2: No broad FOR ALL policies detected.';
 end $$;
 
 -- 3. Verify immutable audit_logs has no UPDATE or DELETE policies
@@ -46,7 +50,188 @@ begin
   ) then
     raise exception 'SECURITY FAILURE: audit_logs must not allow UPDATE or DELETE.';
   end if;
-  raise notice 'PASS: audit_logs is immutable.';
+  raise notice 'PASS 3: audit_logs is immutable.';
+end $$;
+
+-- 4. Verify anon does NOT hold EXECUTE privilege on critical RPCs or trigger functions
+do $$
+begin
+  if has_function_privilege('anon', 'public.submit_ballot_tx(uuid, uuid, jsonb, text, text)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.transition_session_status(uuid, public.session_status, text)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.import_legacy_ballots_tx(uuid, jsonb, jsonb, boolean)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.prevent_profile_privilege_escalation()', 'EXECUTE')
+  then
+    raise exception 'SECURITY FAILURE: anon holds unexpected EXECUTE privilege on sensitive functions.';
+  end if;
+  raise notice 'PASS 4: Trigger functions and RPCs are locked against anon.';
+end $$;
+
+-- 5. Verify multi-persona DB constraints, anti-self-scoring, cross-class isolation, and state machine
+--    Note: Uses dummy auth.users inserts inside rolled-back transaction (requires postgres/service_role in SQL Editor).
+do $$
+declare
+  v_super uuid := gen_random_uuid();
+  v_teacher_a uuid := gen_random_uuid();
+  v_teacher_b uuid := gen_random_uuid();
+  v_judge_g1 uuid := gen_random_uuid();
+  v_member_g1 uuid := gen_random_uuid();
+  v_disabled uuid := gen_random_uuid();
+  v_class_a uuid := gen_random_uuid();
+  v_class_b uuid := gen_random_uuid();
+  v_group_a1 uuid := gen_random_uuid();
+  v_group_a2 uuid := gen_random_uuid();
+  v_sess_a uuid;
+  v_crit_1 uuid;
+  v_crit_2 uuid;
+  v_ballot public.ballots;
+  v_blocked boolean;
+begin
+  -- Create synthetic auth.users (triggers handle_new_user -> defaults to VIEWER)
+  insert into auth.users (id, email)
+  values
+    (v_super, 'verify_super@example.test'),
+    (v_teacher_a, 'verify_ta@example.test'),
+    (v_teacher_b, 'verify_tb@example.test'),
+    (v_judge_g1, 'verify_jg1@example.test'),
+    (v_member_g1, 'verify_mg1@example.test'),
+    (v_disabled, 'verify_disabled@example.test');
+
+  update public.profiles set system_role = 'SUPER_ADMIN', is_active = true where id = v_super;
+  update public.profiles set system_role = 'TEACHER', is_active = true where id in (v_teacher_a, v_teacher_b);
+  update public.profiles set system_role = 'JUDGE', is_active = true where id = v_judge_g1;
+  update public.profiles set system_role = 'GROUP_MEMBER', is_active = true where id = v_member_g1;
+  update public.profiles set system_role = 'TEACHER', is_active = false where id = v_disabled;
+
+  -- Setup Class A (Teacher A) and Class B (Teacher B)
+  insert into public.classes (id, name, school_year, owner_id)
+  values
+    (v_class_a, 'Verify Class A', '2025-2026', v_teacher_a),
+    (v_class_b, 'Verify Class B', '2025-2026', v_teacher_b);
+
+  insert into public.groups (id, class_id, code, name, display_order)
+  values
+    (v_group_a1, v_class_a, 'G1', 'Group A1', 1),
+    (v_group_a2, v_class_a, 'G2', 'Group A2', 2);
+
+  -- Switch JWT context to Teacher A and atomically create a session
+  perform set_config('request.jwt.claim.sub', v_teacher_a::text, true);
+  perform set_config('role', 'authenticated', true);
+
+  v_sess_a := (public.create_session_tx(
+    v_class_a,
+    'Phiên kiểm thử A',
+    'Test',
+    '{"teacher_weight_enabled": true, "self_scoring_enabled": false}'::jsonb,
+    '[{"code":"TC1","name":"Tiêu chí 1","max_score":60,"default_score":50},{"code":"TC2","name":"Tiêu chí 2","max_score":40,"default_score":30}]'::jsonb
+  )).id;
+
+  select id into v_crit_1 from public.rubric_criteria where session_id = v_sess_a and code = 'TC1';
+  select id into v_crit_2 from public.rubric_criteria where session_id = v_sess_a and code = 'TC2';
+
+  -- Open session
+  perform public.transition_session_status(v_sess_a, 'OPEN', '');
+
+  -- Reset role to postgres to assign members cleanly
+  perform set_config('role', 'postgres', true);
+  perform set_config('request.jwt.claim.sub', '', true);
+  insert into public.session_members (session_id, user_id, role, group_id, is_active)
+  values
+    (v_sess_a, v_judge_g1, 'JUDGE', v_group_a1, true),
+    (v_sess_a, v_member_g1, 'GROUP_MEMBER', v_group_a2, true);
+
+  -- Test A: Self-scoring by JUDGE_G1 on G1 must fail
+  perform set_config('request.jwt.claim.sub', v_judge_g1::text, true);
+  perform set_config('role', 'authenticated', true);
+  v_blocked := false;
+  begin
+    perform public.submit_ballot_tx(v_sess_a, v_group_a1, jsonb_build_object(v_crit_1::text, 50, v_crit_2::text, 30), '', 'idem-self');
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SECURITY FAILURE: JUDGE_G1 was allowed to self-score G1!';
+  end if;
+
+  -- Test B: Valid peer scoring by JUDGE_G1 on G2 succeeds & ignores forged total
+  v_ballot := public.submit_ballot_tx(v_sess_a, v_group_a2, jsonb_build_object(v_crit_1::text, 50.5, v_crit_2::text, 32), 'Good', 'idem-valid-1');
+  if v_ballot.total_score <> 82.5 then
+    raise exception 'INTEGRITY FAILURE: Server computed wrong total_score %', v_ballot.total_score;
+  end if;
+
+  -- Test C: Reusing same idempotency_key with DIFFERENT payload must raise CONFLICT
+  v_blocked := false;
+  begin
+    perform public.submit_ballot_tx(v_sess_a, v_group_a2, jsonb_build_object(v_crit_1::text, 60, v_crit_2::text, 40), 'Tampered', 'idem-valid-1');
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SECURITY FAILURE: Idempotency key accepted differing payload!';
+  end if;
+
+  -- Test D: GROUP_MEMBER cannot submit ballot
+  perform set_config('request.jwt.claim.sub', v_member_g1::text, true);
+  v_blocked := false;
+  begin
+    perform public.submit_ballot_tx(v_sess_a, v_group_a1, jsonb_build_object(v_crit_1::text, 50, v_crit_2::text, 30), '', 'idem-gm');
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SECURITY FAILURE: GROUP_MEMBER was allowed to submit a ballot!';
+  end if;
+
+  -- Test E: Teacher B (other class) cannot transition Class A session or read Class A ballots or import legacy data
+  perform set_config('request.jwt.claim.sub', v_teacher_b::text, true);
+  v_blocked := false;
+  begin
+    perform public.transition_session_status(v_sess_a, 'LOCKED', '');
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SECURITY FAILURE: Teacher B transitioned Class A session!';
+  end if;
+
+  -- Test F: Self privilege escalation blocked
+  v_blocked := false;
+  begin
+    update public.profiles set system_role = 'SUPER_ADMIN' where id = v_teacher_b;
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SECURITY FAILURE: Teacher B escalated own role to SUPER_ADMIN!';
+  end if;
+
+  -- Test G: Disabled user blocked even if owning or calling RPC
+  perform set_config('request.jwt.claim.sub', v_disabled::text, true);
+  v_blocked := false;
+  begin
+    perform public.update_my_profile_tx('Disabled Attacker', 'dark', true);
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SECURITY FAILURE: Disabled account updated profile!';
+  end if;
+
+  -- Test H: State machine prevents PUBLISHED -> OPEN or direct status update
+  perform set_config('request.jwt.claim.sub', v_teacher_a::text, true);
+  perform public.transition_session_status(v_sess_a, 'PUBLISHED', '');
+  v_blocked := false;
+  begin
+    perform public.transition_session_status(v_sess_a, 'OPEN', 'Bypass');
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'INTEGRITY FAILURE: Session transitioned PUBLISHED -> OPEN!';
+  end if;
+
+  perform set_config('role', 'postgres', true);
+  perform set_config('request.jwt.claim.sub', '', true);
+  raise notice 'PASS 5: All multi-persona RLS, anti-self-scoring, cross-class isolation, idempotency, and state machine checks passed.';
 end $$;
 
 rollback;

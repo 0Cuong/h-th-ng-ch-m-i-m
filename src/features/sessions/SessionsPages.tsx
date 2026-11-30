@@ -534,28 +534,37 @@ export const SessionDetailsPage: React.FC = () => {
   const canManage = hasRole(['SUPER_ADMIN', 'ADMIN', 'TEACHER']);
 
   const [pendingStatus, setPendingStatus] = useState<SessionStatus | null>(null);
+  const [transitionReason, setTransitionReason] = useState('');
+  const [pendingSettingsPatch, setPendingSettingsPatch] = useState<Record<string, boolean | number> | null>(null);
+  const [settingsReason, setSettingsReason] = useState('');
+
   const [memberUserId, setMemberUserId] = useState('');
+  const [memberEmailQuery, setMemberEmailQuery] = useState('');
+  const [lookingUpEmail, setLookingUpEmail] = useState(false);
+  const [foundProfileLabel, setFoundProfileLabel] = useState<string | null>(null);
   const [memberRole, setMemberRole] = useState<SessionMemberRole>('JUDGE');
   const [memberGroupId, setMemberGroupId] = useState('');
 
   const bundleQuery = useQuery({
     queryKey: ['session-bundle', id],
-    queryFn: () => supabaseApi.getSessionBundle(id!),
+    queryFn: ({ signal }) => supabaseApi.getSessionBundle(id!, signal),
     enabled: isCloud,
   });
 
   const profilesQuery = useQuery({
     queryKey: ['profiles-all'],
-    queryFn: () => supabaseApi.listAllProfiles(),
+    queryFn: ({ signal }) => supabaseApi.listAllProfiles(signal),
     enabled: isCloud && canManage,
   });
 
   const transitionMutation = useMutation({
-    mutationFn: (nextStatus: SessionStatus) => supabaseApi.transitionSessionStatus(id!, nextStatus),
+    mutationFn: ({ nextStatus, reason }: { nextStatus: SessionStatus; reason: string }) =>
+      supabaseApi.transitionSessionStatus(id!, nextStatus, reason),
     onSuccess: (updated) => {
       void queryClient.invalidateQueries({ queryKey: ['session-bundle', id] });
       void queryClient.invalidateQueries({ queryKey: ['sessions'] });
       setPendingStatus(null);
+      setTransitionReason('');
       pushToast('success', `Phiên đã chuyển sang trạng thái ${updated.status}.`);
     },
     onError: (err) => {
@@ -564,10 +573,12 @@ export const SessionDetailsPage: React.FC = () => {
   });
 
   const settingsMutation = useMutation({
-    mutationFn: (patch: Record<string, boolean | number>) =>
-      supabaseApi.updateSessionSettings(id!, patch),
+    mutationFn: ({ patch, reason }: { patch: Record<string, boolean | number>; reason?: string }) =>
+      supabaseApi.updateSessionSettings(id!, patch, reason ?? ''),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['session-bundle', id] });
+      setPendingSettingsPatch(null);
+      setSettingsReason('');
       pushToast('success', 'Đã cập nhật cấu hình phiên.');
     },
     onError: (err) => {
@@ -582,12 +593,34 @@ export const SessionDetailsPage: React.FC = () => {
       void queryClient.invalidateQueries({ queryKey: ['session-bundle', id] });
       setMemberUserId('');
       setMemberGroupId('');
+      setFoundProfileLabel(null);
       pushToast('success', 'Đã phân công giám khảo / thành viên phiên.');
     },
     onError: (err) => {
       pushToast('error', logStructuredError('SessionDetails.member', err).userMessage);
     },
   });
+
+  const handleLookupByEmail = async () => {
+    const trimmed = memberEmailQuery.trim().toLowerCase();
+    if (!trimmed) return;
+    setLookingUpEmail(true);
+    setFoundProfileLabel(null);
+    try {
+      const found = await supabaseApi.findActiveProfileByEmail(trimmed);
+      if (!found) {
+        pushToast('warning', `Không tìm thấy tài khoản đang hoạt động với email ${trimmed}.`);
+      } else {
+        setMemberUserId(found.id);
+        setFoundProfileLabel(`${found.full_name} (${found.email} · ${ROLE_LABELS[found.system_role]})`);
+        pushToast('success', `Đã chọn ${found.full_name}.`);
+      }
+    } catch (err) {
+      pushToast('error', logStructuredError('SessionDetails.lookupEmail', err).userMessage);
+    } finally {
+      setLookingUpEmail(false);
+    }
+  };
 
   if (!isCloud) {
     return (
@@ -615,13 +648,32 @@ export const SessionDetailsPage: React.FC = () => {
     );
   }
 
-  const transitions = STATUS_TRANSITIONS[bundle.session.status] ?? [];
+  const sessionStatus = bundle.session.status;
+  const transitions = STATUS_TRANSITIONS[sessionStatus] ?? [];
+  const scoringRulesEditable = sessionStatus === 'DRAFT' || sessionStatus === 'LOCKED';
+  const displayFlagsEditable = sessionStatus !== 'ARCHIVED';
+  const requiresTransitionReason =
+    (sessionStatus === 'LOCKED' && pendingStatus === 'OPEN') ||
+    (sessionStatus === 'PUBLISHED' && pendingStatus === 'LOCKED');
+  const transitionReasonInvalid = requiresTransitionReason && transitionReason.trim().length < 5;
+  const settingsReasonInvalid = sessionStatus === 'LOCKED' && settingsReason.trim().length < 5;
+
+  const handleSettingToggle = (key: 'teacher_weight_enabled' | 'self_scoring_enabled' | 'allow_ballot_editing' | 'show_live_results' | 'allow_public_results', nextVal: boolean) => {
+    const isScoringRule =
+      key === 'teacher_weight_enabled' || key === 'self_scoring_enabled' || key === 'allow_ballot_editing';
+    if (isScoringRule && sessionStatus === 'LOCKED') {
+      setSettingsReason('');
+      setPendingSettingsPatch({ [key]: nextVal });
+      return;
+    }
+    settingsMutation.mutate({ patch: { [key]: nextVal } });
+  };
 
   return (
     <div className="space-y-6">
       <PageHeader
         title={bundle.session.title}
-        subtitle={`Trạng thái: ${STATUS_LABELS[bundle.session.status]}`}
+        subtitle={`Trạng thái: ${STATUS_LABELS[sessionStatus]}${bundle.settings.config_version ? ` · Cấu hình v${bundle.settings.config_version}` : ''}`}
         actions={
           <div className="flex items-center gap-2">
             <Link
@@ -645,7 +697,7 @@ export const SessionDetailsPage: React.FC = () => {
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
           <h2 className="text-base font-bold">Chuyển trạng thái phiên</h2>
           <p className="text-xs text-slate-500">
-            Rubric chỉ được sửa khi ở DRAFT. Phiếu chấm chỉ được gửi khi ở OPEN.
+            Rubric chỉ được sửa khi ở DRAFT. Phiếu chấm chỉ được gửi khi ở OPEN. Mở lại từ LOCKED → OPEN hoặc PUBLISHED → LOCKED yêu cầu ghi rõ lý do kiểm toán.
           </p>
           <div className="flex flex-wrap gap-2">
             {transitions.length === 0 ? (
@@ -655,7 +707,10 @@ export const SessionDetailsPage: React.FC = () => {
                 <button
                   key={next}
                   type="button"
-                  onClick={() => setPendingStatus(next)}
+                  onClick={() => {
+                    setTransitionReason('');
+                    setPendingStatus(next);
+                  }}
                   className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   Chuyển sang {next}
@@ -668,30 +723,43 @@ export const SessionDetailsPage: React.FC = () => {
 
       {/* Session Settings */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-        <h2 className="text-base font-bold">Thiết lập trọng số & Quyền chấm</h2>
+        <div>
+          <h2 className="text-base font-bold">Thiết lập trọng số & Quyền chấm</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Quy tắc chấm điểm (hệ số GV, tự chấm, sửa phiếu) bị khóa trong khi đang mở OPEN và sau PUBLISHED.
+          </p>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
           {(
             [
-              ['teacher_weight_enabled', `Hệ số Giáo viên x${bundle.settings.teacher_weight_multiplier}`],
-              ['self_scoring_enabled', 'Cho phép tự chấm nhóm mình'],
-              ['allow_ballot_editing', 'Cho phép chỉnh sửa phiếu sau gửi'],
-              ['show_live_results', 'Hiển thị kết quả trực tiếp'],
-              ['allow_public_results', 'Công khai kết quả khi PUBLISHED'],
+              ['teacher_weight_enabled', `Hệ số Giáo viên x${bundle.settings.teacher_weight_multiplier}`, true],
+              ['self_scoring_enabled', 'Cho phép tự chấm nhóm mình', true],
+              ['allow_ballot_editing', 'Cho phép chỉnh sửa phiếu sau gửi', true],
+              ['show_live_results', 'Hiển thị kết quả trực tiếp', false],
+              ['allow_public_results', 'Công khai kết quả khi PUBLISHED', false],
             ] as const
-          ).map(([key, label]) => (
-            <label
-              key={key}
-              className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800"
-            >
-              <span>{label}</span>
-              <input
-                type="checkbox"
-                disabled={!canManage || settingsMutation.isPending}
-                checked={bundle.settings[key]}
-                onChange={(e) => settingsMutation.mutate({ [key]: e.target.checked })}
-              />
-            </label>
-          ))}
+          ).map(([key, label, isScoringRule]) => {
+            const disabled =
+              !canManage ||
+              settingsMutation.isPending ||
+              (isScoringRule ? !scoringRulesEditable : !displayFlagsEditable);
+            return (
+              <label
+                key={key}
+                className={`flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 ${
+                  disabled ? 'opacity-60 cursor-not-allowed bg-slate-50 dark:bg-slate-950/40' : ''
+                }`}
+              >
+                <span>{label}</span>
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={bundle.settings[key]}
+                  onChange={(e) => handleSettingToggle(key, e.target.checked)}
+                />
+              </label>
+            );
+          })}
         </div>
       </section>
 
@@ -705,50 +773,74 @@ export const SessionDetailsPage: React.FC = () => {
         </div>
 
         {canManage && (
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-            <select
-              value={memberUserId}
-              onChange={(e) => setMemberUserId(e.target.value)}
-              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-            >
-              <option value="">-- Chọn tài khoản --</option>
-              {(profilesQuery.data ?? []).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.full_name} ({ROLE_LABELS[p.system_role]})
-                </option>
-              ))}
-            </select>
-            <select
-              value={memberRole}
-              onChange={(e) => setMemberRole(e.target.value as SessionMemberRole)}
-              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-            >
-              <option value="TEACHER">TEACHER (Hệ số x2)</option>
-              <option value="JUDGE">JUDGE (Giám khảo)</option>
-              <option value="GROUP_MEMBER">GROUP_MEMBER (Nhóm)</option>
-              <option value="VIEWER">VIEWER (Người xem)</option>
-            </select>
-            <select
-              value={memberGroupId}
-              onChange={(e) => setMemberGroupId(e.target.value)}
-              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-            >
-              <option value="">Không gắn nhóm (BGK độc lập)</option>
-              {bundle.groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.code} — {g.name}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={!memberUserId || memberMutation.isPending}
-              onClick={() => memberMutation.mutate()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-red-700 text-white text-xs font-semibold disabled:opacity-50"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              Gán vào phiên
-            </button>
+          <div className="space-y-2.5">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="email"
+                value={memberEmailQuery}
+                onChange={(e) => setMemberEmailQuery(e.target.value)}
+                placeholder="Tra cứu nhanh bằng email chính xác (VD: giamkhao@truong.edu.vn)"
+                className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              />
+              <button
+                type="button"
+                disabled={!memberEmailQuery.trim() || lookingUpEmail}
+                onClick={() => void handleLookupByEmail()}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                {lookingUpEmail ? 'Đang tìm...' : 'Tìm theo Email'}
+              </button>
+            </div>
+            {foundProfileLabel && (
+              <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                Đã chọn từ email: {foundProfileLabel}
+              </p>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <select
+                value={memberUserId}
+                onChange={(e) => setMemberUserId(e.target.value)}
+                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="">-- Chọn tài khoản --</option>
+                {(profilesQuery.data ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.full_name} ({ROLE_LABELS[p.system_role]})
+                  </option>
+                ))}
+              </select>
+              <select
+                value={memberRole}
+                onChange={(e) => setMemberRole(e.target.value as SessionMemberRole)}
+                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="TEACHER">TEACHER (Hệ số x2)</option>
+                <option value="JUDGE">JUDGE (Giám khảo)</option>
+                <option value="GROUP_MEMBER">GROUP_MEMBER (Chỉ xem nhóm)</option>
+                <option value="VIEWER">VIEWER (Người xem)</option>
+              </select>
+              <select
+                value={memberGroupId}
+                onChange={(e) => setMemberGroupId(e.target.value)}
+                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              >
+                <option value="">Không gắn nhóm (BGK độc lập)</option>
+                {bundle.groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.code} — {g.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!memberUserId || memberMutation.isPending}
+                onClick={() => memberMutation.mutate()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-red-700 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Gán vào phiên
+              </button>
+            </div>
           </div>
         )}
 
@@ -784,15 +876,71 @@ export const SessionDetailsPage: React.FC = () => {
         title="Xác nhận chuyển trạng thái phiên"
         description={
           pendingStatus
-            ? `Chuyển trạng thái phiên "${bundle.session.title}" từ ${bundle.session.status} sang ${pendingStatus}?`
+            ? `Chuyển trạng thái phiên "${bundle.session.title}" từ ${sessionStatus} sang ${pendingStatus}?`
             : ''
         }
         busy={transitionMutation.isPending}
-        onCancel={() => setPendingStatus(null)}
-        onConfirm={() => {
-          if (pendingStatus) transitionMutation.mutate(pendingStatus);
+        confirmDisabled={transitionReasonInvalid}
+        onCancel={() => {
+          setPendingStatus(null);
+          setTransitionReason('');
         }}
-      />
+        onConfirm={() => {
+          if (pendingStatus) {
+            transitionMutation.mutate({ nextStatus: pendingStatus, reason: transitionReason.trim() });
+          }
+        }}
+      >
+        <div className="space-y-1.5">
+          <label htmlFor="session-transition-reason" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+            {requiresTransitionReason
+              ? 'Lý do chuyển trạng thái (bắt buộc ≥ 5 ký tự) *'
+              : 'Ghi chú kiểm toán (tùy chọn)'}
+          </label>
+          <textarea
+            id="session-transition-reason"
+            rows={2}
+            value={transitionReason}
+            onChange={(e) => setTransitionReason(e.target.value)}
+            placeholder="VD: Mở lại để bổ sung phiếu chấm còn thiếu..."
+            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+          />
+        </div>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={Boolean(pendingSettingsPatch)}
+        title="Cập nhật quy tắc chấm khi phiên đang LOCKED"
+        description="Thay đổi trọng số hoặc quyền tự chấm khi phiên đã khóa yêu cầu ghi lại lý do vào nhật ký kiểm toán."
+        busy={settingsMutation.isPending}
+        confirmDisabled={settingsReasonInvalid}
+        onCancel={() => {
+          setPendingSettingsPatch(null);
+          setSettingsReason('');
+        }}
+        onConfirm={() => {
+          if (pendingSettingsPatch) {
+            settingsMutation.mutate({
+              patch: pendingSettingsPatch,
+              reason: settingsReason.trim(),
+            });
+          }
+        }}
+      >
+        <div className="space-y-1.5">
+          <label htmlFor="session-settings-reason" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+            Lý do thay đổi cấu hình (bắt buộc ≥ 5 ký tự) *
+          </label>
+          <textarea
+            id="session-settings-reason"
+            rows={2}
+            value={settingsReason}
+            onChange={(e) => setSettingsReason(e.target.value)}
+            placeholder="VD: Điều chỉnh hệ số giáo viên theo biên bản hội đồng..."
+            className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+          />
+        </div>
+      </ConfirmDialog>
     </div>
   );
 };

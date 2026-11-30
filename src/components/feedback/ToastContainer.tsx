@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 export const ToastContainer: React.FC = () => {
   const { toasts, dismissToast } = useApp();

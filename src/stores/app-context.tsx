@@ -34,7 +34,6 @@ import {
 import {
   createPendingSubmission,
   isItemOwnedByUser,
-  isStaleSyncingSubmission,
   isSyncableQueueItem,
   recoverStaleSyncingSubmission,
   transitionSyncState,
@@ -341,7 +340,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const leasedResult = await withQueueSyncLease(async () => {
         const items = await listPendingSubmissions();
-        const recoveredItems = items.map((item) => recoverStaleSyncingSubmission(item));
+        // The cross-tab lease is exclusive at this point, so any persisted SYNCING
+        // item belongs to a worker that stopped before it could persist its result.
+        // Recover immediately; waiting a fixed age can strand queue items forever
+        // when no further online/auth event occurs.
+        const recoveredItems = items.map((item) =>
+          recoverStaleSyncingSubmission(item, Date.now(), 0),
+        );
         const recoveredWrites = recoveredItems.filter((item, index) => item !== items[index]);
         if (recoveredWrites.length > 0) {
           await Promise.all(recoveredWrites.map((item) => putPendingSubmission(item)));
@@ -402,7 +407,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       (item) =>
         item.syncState === 'PENDING_SYNC' ||
         item.syncState === 'AUTH_REQUIRED' ||
-        isStaleSyncingSubmission(item),
+        item.syncState === 'SYNCING',
     );
     if (hasPending) {
       void syncPendingQueue().then((res) => {

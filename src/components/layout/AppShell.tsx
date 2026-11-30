@@ -30,10 +30,10 @@ import {
 import { APP_CONFIG } from '@/app/app-config';
 import { PWAInstallButton } from '@/components/common/PWAInstallButton';
 import { OfflineNoticeBanner } from '@/components/ui/Primitives';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { hasSystemCapability } from '@/lib/auth/capabilities';
 import { ROLE_LABELS } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 import type { ThemeMode } from '@/types/domain';
 
 interface NavItem {

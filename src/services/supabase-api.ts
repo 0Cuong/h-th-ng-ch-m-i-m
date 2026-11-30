@@ -102,6 +102,22 @@ export const supabaseApi = {
     return data as Profile;
   },
 
+  async findActiveProfileByEmail(classId: string, email: string): Promise<Pick<
+    Profile,
+    'id' | 'full_name' | 'email' | 'system_role' | 'is_active'
+  > | null> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('find_active_profile_by_email', {
+      p_class_id: classId,
+      p_email: email,
+    });
+    if (error) throw logStructuredError('findActiveProfileByEmail', error);
+    const rows = (data ?? []) as Array<
+      Pick<Profile, 'id' | 'full_name' | 'email' | 'system_role' | 'is_active'>
+    >;
+    return rows[0] ?? null;
+  },
+
   async listAllProfiles(signal?: AbortSignal): Promise<Profile[]> {
     const client = requireSupabaseClient();
     return withRetry(
@@ -116,21 +132,6 @@ export const supabaseApi = {
       },
       { signal },
     );
-  },
-
-  async findActiveProfileByEmail(email: string): Promise<Pick<
-    Profile,
-    'id' | 'full_name' | 'email' | 'system_role' | 'is_active'
-  > | null> {
-    const client = requireSupabaseClient();
-    const { data, error } = await client.rpc('find_active_profile_by_email', {
-      p_email: email,
-    });
-    if (error) throw logStructuredError('findActiveProfileByEmail', error);
-    const rows = (data ?? []) as Array<
-      Pick<Profile, 'id' | 'full_name' | 'email' | 'system_role' | 'is_active'>
-    >;
-    return rows[0] ?? null;
   },
 
   async adminUpdateProfile(
@@ -169,25 +170,14 @@ export const supabaseApi = {
     name: string;
     description: string;
     school_year: string;
-    owner_id: string;
   }): Promise<Classroom> {
     const client = requireSupabaseClient();
-    const { data, error } = await client
-      .from('classes')
-      .insert(input)
-      .select('*')
-      .single();
+    const { data, error } = await client.rpc('create_class_tx', {
+      p_name: input.name,
+      p_description: input.description,
+      p_school_year: input.school_year,
+    });
     if (error) throw logStructuredError('createClass', error);
-
-    const { error: memErr } = await client
-      .from('class_members')
-      .upsert({
-        class_id: (data as Classroom).id,
-        user_id: input.owner_id,
-        member_role: 'TEACHER',
-      });
-    if (memErr) throw logStructuredError('createClass.ownerMember', memErr);
-
     return data as Classroom;
   },
 
@@ -395,6 +385,15 @@ export const supabaseApi = {
     );
   },
 
+  async canSubmitSessionBallot(sessionId: string): Promise<boolean> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('can_submit_session_ballot', {
+      p_session_id: sessionId,
+    });
+    if (error) throw logStructuredError('canSubmitSessionBallot', error);
+    return data === true;
+  },
+
   async createSessionWizard(params: {
     class_id: string;
     title: string;
@@ -545,6 +544,7 @@ export const supabaseApi = {
     scores: Record<string, number>;
     note: string;
     idempotencyKey: string;
+    expectedEvaluatorId: string;
   }): Promise<BallotRecord> {
     const client = requireSupabaseClient();
     const { data, error } = await client.rpc('submit_ballot_tx', {
@@ -553,6 +553,7 @@ export const supabaseApi = {
       p_scores: params.scores,
       p_note: params.note,
       p_idempotency_key: params.idempotencyKey,
+      p_expected_evaluator_id: params.expectedEvaluatorId,
     });
     if (error) throw logStructuredError('submitBallotViaRpc', error);
     const b = data as Omit<BallotRecord, 'scores'>;

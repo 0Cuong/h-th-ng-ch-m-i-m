@@ -21,12 +21,12 @@ import {
   SkeletonBlock,
 } from '@/components/ui/Primitives';
 import { LEGACY_DEFAULT_CRITERIA } from '@/constants/legacy-seed';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { logStructuredError } from '@/lib/utils/errors';
 import { sessionSchema } from '@/schemas/validation';
 import { ROLE_LABELS, supabaseApi } from '@/services/supabase-api';
 import type { SessionMemberRole, SessionStatus } from '@/types/domain';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 type SessionFormValues = z.infer<typeof sessionSchema>;
 
@@ -606,8 +606,13 @@ export const SessionDetailsPage: React.FC = () => {
     if (!trimmed) return;
     setLookingUpEmail(true);
     setFoundProfileLabel(null);
+    const classId = bundleQuery.data?.session.class_id;
+    if (!classId) {
+      pushToast('error', 'Không xác định được lớp của phiên chấm để tra cứu thành viên.');
+      return;
+    }
     try {
-      const found = await supabaseApi.findActiveProfileByEmail(trimmed);
+      const found = await supabaseApi.findActiveProfileByEmail(classId, trimmed);
       if (!found) {
         pushToast('warning', `Không tìm thấy tài khoản đang hoạt động với email ${trimmed}.`);
       } else {

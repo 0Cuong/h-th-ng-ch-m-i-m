@@ -85,6 +85,16 @@ export function subscribeToSessionRealtime(
         filter: `session_id=eq.${options.sessionId}`,
       },
       () => scheduleNotify('session_settings'),
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'session_members',
+        filter: `session_id=eq.${options.sessionId}`,
+      },
+      () => scheduleNotify('session_members'),
     );
 
   if (options.classId) {

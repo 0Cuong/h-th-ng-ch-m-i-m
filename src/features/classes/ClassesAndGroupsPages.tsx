@@ -23,12 +23,12 @@ import {
   SkeletonBlock,
 } from '@/components/ui/Primitives';
 import { LEGACY_DEFAULT_GROUPS } from '@/constants/legacy-seed';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { logStructuredError } from '@/lib/utils/errors';
 import { createIdempotencyKey } from '@/lib/utils/retry';
 import { classSchema, groupSchema } from '@/schemas/validation';
 import { ROLE_LABELS, supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 import type { ClassMemberRole, GroupEntity } from '@/types/domain';
 
 type ClassFormValues = z.infer<typeof classSchema>;
@@ -67,10 +67,7 @@ export const ClassesPage: React.FC = () => {
   const createMutation = useMutation({
     mutationFn: async (values: ClassFormValues) => {
       if (!profile) throw new Error('Chưa xác thực người dùng');
-      return supabaseApi.createClass({
-        ...values,
-        owner_id: profile.id,
-      });
+      return supabaseApi.createClass(values);
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['classes'] });
@@ -496,7 +493,7 @@ export const ClassDetailsPage: React.FC = () => {
                 onClick={async () => {
                   setLookingUpEmail(true);
                   try {
-                    const found = await supabaseApi.findActiveProfileByEmail(memberEmailQuery.trim());
+                    const found = await supabaseApi.findActiveProfileByEmail(id!, memberEmailQuery.trim());
                     if (!found) {
                       pushToast('warning', 'Không tìm thấy tài khoản đang hoạt động với email này.');
                     } else {

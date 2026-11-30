@@ -1,7 +1,5 @@
 import React, {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -17,7 +15,7 @@ import {
   LEGACY_DEMO_WORKS,
   SANDBOX_SESSION_ID,
 } from '@/constants/legacy-seed';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { useSystemReducedMotion } from '@/lib/gsap/motion';
 import {
   enqueueAndClearDraftTx,
@@ -35,6 +33,8 @@ import {
   createPendingSubmission,
   isItemOwnedByUser,
   isSyncableQueueItem,
+  isAutomaticRetryDue,
+  recoverStaleSyncingSubmission,
   transitionSyncState,
 } from '@/lib/storage/offline-queue';
 import { classifyError } from '@/lib/utils/errors';
@@ -49,60 +49,7 @@ import type {
   RubricCriterion,
   ThemeMode,
 } from '@/types/domain';
-
-export interface ToastMessage {
-  id: string;
-  type: 'success' | 'error' | 'info' | 'warning';
-  message: string;
-}
-
-interface AppContextValue {
-  isOnline: boolean;
-  theme: ThemeMode;
-  setTheme: (next: ThemeMode) => void;
-  reducedMotionPref: boolean;
-  effectiveReducedMotion: boolean;
-  setReducedMotionPref: (next: boolean) => void;
-  realtimeState: RealtimeConnectionState;
-  setRealtimeState: (state: RealtimeConnectionState) => void;
-  lastSyncedAt: string | null;
-  markSyncedNow: () => void;
-  toasts: ToastMessage[];
-  pushToast: (type: ToastMessage['type'], message: string) => void;
-  dismissToast: (id: string) => void;
-  // Offline queue (strictly scoped to signed-in ownerUserId)
-  pendingSubmissions: PendingSubmission[];
-  allStoredQueueCount: number;
-  enqueueOfflineBallot: (params: {
-    sessionId: string;
-    targetGroupId: string;
-    targetGroupName: string;
-    scores: Record<string, number>;
-    note: string;
-    idempotencyKey?: string;
-    draftKey?: string;
-  }) => Promise<PendingSubmission>;
-  syncPendingQueue: () => Promise<{ synced: number; failed: number }>;
-  removePendingItem: (id: string) => Promise<void>;
-  // Local Sandbox state (explicitly labeled as local IndexedDB practice mode)
-  sandbox: SandboxStateRecord;
-  sandboxReady: boolean;
-  submitSandboxBallot: (params: {
-    evaluatorCode: string;
-    targetGroupId: string;
-    scores: Record<string, number>;
-    note: string;
-    workTitle?: string;
-  }) => Promise<BallotRecord>;
-  deleteSandboxBallot: (ballotId: string) => Promise<void>;
-  toggleSandboxTeacherWeight: (enabled: boolean) => Promise<void>;
-  updateSandboxGroupWork: (groupId: string, projectTitle: string) => Promise<void>;
-  updateSandboxGroups: (groups: GroupEntity[]) => Promise<void>;
-  updateSandboxCriteria: (criteria: RubricCriterion[]) => Promise<void>;
-  updateSandboxTemplates: (templates: CommentTemplate[]) => Promise<void>;
-  loadSandboxDemoData: () => Promise<void>;
-  clearSandboxData: () => Promise<void>;
-}
+import { AppContext, type AppContextValue, type ToastMessage } from './app-context-value';
 
 const DEFAULT_SANDBOX: SandboxStateRecord = {
   id: 'default',
@@ -113,8 +60,6 @@ const DEFAULT_SANDBOX: SandboxStateRecord = {
   templates: DEFAULT_COMMENT_TEMPLATES,
   updatedAt: new Date().toISOString(),
 };
-
-const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { profile, status: authStatus } = useAuth();
@@ -327,7 +272,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [allPendingSubmissions, currentUserId],
   );
 
-  const syncPendingQueue = useCallback(async (): Promise<{ synced: number; failed: number }> => {
+  const syncPendingQueue = useCallback(async (force = true): Promise<{ synced: number; failed: number }> => {
     if (!isOnline || authStatus !== 'AUTHENTICATED' || !currentUserId) {
       return { synced: 0, failed: pendingSubmissions.length };
     }
@@ -339,7 +284,23 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const leasedResult = await withQueueSyncLease(async () => {
         const items = await listPendingSubmissions();
-        const mySyncables = items.filter((item) => isSyncableQueueItem(item, currentUserId));
+        // The cross-tab lease is exclusive at this point, so any persisted SYNCING
+        // item belongs to a worker that stopped before it could persist its result.
+        // Recover immediately; waiting a fixed age can strand queue items forever
+        // when no further online/auth event occurs.
+        const recoveredItems = items.map((item) =>
+          recoverStaleSyncingSubmission(item, Date.now(), 0),
+        );
+        const recoveredWrites = recoveredItems.filter((item, index) => item !== items[index]);
+        if (recoveredWrites.length > 0) {
+          await Promise.all(recoveredWrites.map((item) => putPendingSubmission(item)));
+          setAllPendingSubmissions(recoveredItems);
+        }
+        const mySyncables = recoveredItems.filter(
+          (item) =>
+            isSyncableQueueItem(item, currentUserId) &&
+            (force || item.syncState !== 'FAILED' || isAutomaticRetryDue(item)),
+        );
         let synced = 0;
         let failed = 0;
 
@@ -357,6 +318,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               scores: item.scores,
               note: item.note,
               idempotencyKey: item.idempotencyKey,
+              expectedEvaluatorId: item.ownerUserId,
             });
             await removePendingSubmission(item.id);
             synced += 1;
@@ -369,7 +331,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                   ? 'AUTH_REQUIRED'
                   : 'FAILED';
             await putPendingSubmission(
-              transitionSyncState(syncingItem, nextState, classified.userMessage),
+              transitionSyncState(syncingItem, nextState, classified.userMessage, classified.retryable),
             );
             failed += 1;
           }
@@ -390,15 +352,52 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // Automatic queue recovery on reconnect / authentication / tab focus
   useEffect(() => {
     if (!isOnline || authStatus !== 'AUTHENTICATED' || !currentUserId) return;
-    const hasPending = pendingSubmissions.some((i) => i.syncState === 'PENDING_SYNC' || i.syncState === 'AUTH_REQUIRED');
+    const hasPending = pendingSubmissions.some(
+      (item) =>
+        item.syncState === 'PENDING_SYNC' ||
+        item.syncState === 'AUTH_REQUIRED' ||
+        item.syncState === 'SYNCING' ||
+        isAutomaticRetryDue(item),
+    );
     if (hasPending) {
-      void syncPendingQueue().then((res) => {
+      void syncPendingQueue(false).then((res) => {
         if (res.synced > 0) {
           pushToast('success', `Đã tự động đồng bộ ${res.synced} phiếu chờ lên Supabase.`);
         }
       });
     }
   }, [authStatus, currentUserId, isOnline, pendingSubmissions, pushToast, syncPendingQueue]);
+
+  // A queue item can become eligible while this tab is backgrounded. Re-check
+  // immediately when the user returns instead of waiting for another network event.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      void syncPendingQueue(false).then((res) => {
+        if (res.synced > 0) {
+          pushToast('success', `Đã khôi phục và đồng bộ ${res.synced} phiếu chờ lên Supabase.`);
+        }
+      });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [pushToast, syncPendingQueue]);
+
+  // Schedule a bounded retry for transient failures. Permanent errors, conflicts,
+  // authentication failures and exhausted retries remain manual-recovery items.
+  useEffect(() => {
+    if (!isOnline || authStatus !== 'AUTHENTICATED' || !currentUserId) return;
+    const retryTimes = pendingSubmissions
+      .filter((item) => item.syncState === 'FAILED' && item.nextAttemptAt)
+      .map((item) => Date.parse(item.nextAttemptAt as string))
+      .filter((time) => Number.isFinite(time));
+    if (retryTimes.length === 0) return;
+    const nextRetryAt = Math.min(...retryTimes);
+    const timer = window.setTimeout(() => {
+      void syncPendingQueue(false);
+    }, Math.max(0, nextRetryAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [authStatus, currentUserId, isOnline, pendingSubmissions, syncPendingQueue]);
 
   // Local Sandbox Mutations
   const persistSandbox = useCallback(async (next: SandboxStateRecord) => {
@@ -604,8 +603,4 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
 
-export function useApp(): AppContextValue {
-  const ctx = useContext(AppContext);
-  if (!ctx) throw new Error('useApp phải được gọi bên trong AppProvider');
-  return ctx;
-}
+

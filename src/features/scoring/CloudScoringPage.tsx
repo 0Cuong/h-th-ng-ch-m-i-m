@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -12,19 +12,19 @@ import {
 } from 'lucide-react';
 import { APP_CONFIG } from '@/app/app-config';
 import { ConfirmDialog, InlineAlert, PageHeader, SkeletonBlock } from '@/components/ui/Primitives';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import {
   canEvaluatorScoreGroup,
   getRubricMaxTotal,
   validateBallotScores,
 } from '@/lib/analytics/scoring';
-import { canSubmitCloudBallot } from '@/lib/auth/capabilities';
 import { deleteDraft, loadDraft, saveDraft } from '@/lib/storage/indexeddb';
+import { computeBallotPayloadHash } from '@/lib/storage/offline-queue';
 import { subscribeToSessionRealtime } from '@/lib/supabase/realtime';
 import { classifyError } from '@/lib/utils/errors';
 import { createIdempotencyKey } from '@/lib/utils/retry';
 import { supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 export const CloudScoringPage: React.FC = () => {
   const { sessionId: paramSessionId } = useParams<{ sessionId?: string }>();
@@ -61,6 +61,13 @@ export const CloudScoringPage: React.FC = () => {
     enabled: isCloudReady && Boolean(activeSessionId),
   });
 
+  const canSubmitQuery = useQuery({
+    queryKey: ['can-submit-session-ballot', activeSessionId, profile?.id],
+    queryFn: () => supabaseApi.canSubmitSessionBallot(activeSessionId),
+    enabled: isCloudReady && Boolean(activeSessionId) && Boolean(profile?.id),
+    staleTime: 15_000,
+  });
+
   const ballotsQuery = useQuery({
     queryKey: ['ballots', activeSessionId],
     queryFn: ({ signal }) => supabaseApi.listBallotsBySession(activeSessionId, { signal }),
@@ -82,10 +89,13 @@ export const CloudScoringPage: React.FC = () => {
       onChange: () => {
         void queryClient.invalidateQueries({ queryKey: ['ballots', activeSessionId] });
         void queryClient.invalidateQueries({ queryKey: ['session-bundle', activeSessionId] });
+        void queryClient.invalidateQueries({
+          queryKey: ['can-submit-session-ballot', activeSessionId, profile?.id],
+        });
       },
     });
     return unsub;
-  }, [activeClassId, activeSessionId, isCloudReady, queryClient, setRealtimeState]);
+  }, [activeClassId, activeSessionId, isCloudReady, profile?.id, queryClient, setRealtimeState]);
 
   const [targetGroupId, setTargetGroupId] = useState<string>('');
   const [scores, setScores] = useState<Record<string, number>>({});
@@ -93,6 +103,7 @@ export const CloudScoringPage: React.FC = () => {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const draftSaveSequenceRef = useRef(0);
 
   const bundle = bundleQuery.data;
   const myMember = useMemo(
@@ -100,20 +111,9 @@ export const CloudScoringPage: React.FC = () => {
     [bundle?.members, profile?.id],
   );
 
-  const canSubmit = useMemo(() => {
-    if (!profile?.is_active) return false;
-    const systemTeacherOrAdmin =
-      profile.system_role === 'TEACHER' ||
-      profile.system_role === 'ADMIN' ||
-      profile.system_role === 'SUPER_ADMIN';
-    return canSubmitCloudBallot({
-      systemRole: profile.system_role,
-      sessionMemberRole: myMember?.role ?? null,
-      sessionMemberActive: myMember?.is_active ?? false,
-      isClassTeacherOrOwner:
-        systemTeacherOrAdmin && (!myMember || (myMember.is_active && myMember.role === 'TEACHER')),
-    });
-  }, [myMember, profile]);
+  // PostgreSQL is the authority for scoring eligibility; do not infer it from
+  // the subset of session members returned to the current browser.
+  const canSubmit = Boolean(profile?.is_active && canSubmitQuery.data === true);
 
   const effectiveTargetGroupId = useMemo(() => {
     if (!bundle || bundle.groups.length === 0) return '';
@@ -143,47 +143,70 @@ export const CloudScoringPage: React.FC = () => {
     if (!bundle || !effectiveTargetGroupId) return;
     let active = true;
 
-    void loadDraft(draftKey).then((saved) => {
-      if (!active) return;
-      if (saved) {
-        setScores(saved.scores);
-        setNote(saved.note);
-        return;
-      }
-      const existing = (ballotsQuery.data ?? []).find(
-        (b) =>
-          b.evaluator_id === profile?.id &&
-          b.target_group_id === effectiveTargetGroupId &&
-          b.status !== 'VOIDED' &&
-          !b.voided_at,
-      );
-      if (existing) {
-        setScores(existing.scores);
-        setNote(existing.note);
-      } else {
-        const defaults: Record<string, number> = {};
-        for (const c of bundle.criteria) defaults[c.id] = c.default_score;
-        setScores(defaults);
-        setNote('');
-      }
-    });
+    void loadDraft(draftKey)
+      .then((saved) => {
+        if (!active) return;
+        if (saved) {
+          setScores(saved.scores);
+          setNote(saved.note);
+          return;
+        }
+        const existing = (ballotsQuery.data ?? []).find(
+          (b) =>
+            b.evaluator_id === profile?.id &&
+            b.target_group_id === effectiveTargetGroupId &&
+            b.status !== 'VOIDED' &&
+            !b.voided_at,
+        );
+        if (existing) {
+          setScores(existing.scores);
+          setNote(existing.note);
+        } else {
+          const defaults: Record<string, number> = {};
+          for (const c of bundle.criteria) defaults[c.id] = c.default_score;
+          setScores(defaults);
+          setNote('');
+        }
+      })
+      .catch((err) => {
+        if (active) setServerError(`Không thể khôi phục bản nháp cục bộ: ${classifyError(err).userMessage}`);
+      });
 
     return () => {
       active = false;
     };
   }, [ballotsQuery.data, bundle, draftKey, effectiveTargetGroupId, profile?.id]);
 
-  // Auto-save draft locally
+  // Auto-save payload and preserve a stable idempotency key while the payload is unchanged.
+  // This lets a reload after an ambiguous network result safely replay the same request.
   useEffect(() => {
     if (!bundle || !effectiveTargetGroupId || Object.keys(scores).length === 0) return;
+    const sequence = ++draftSaveSequenceRef.current;
     const timer = setTimeout(() => {
-      void saveDraft({
-        key: draftKey,
-        sessionId: activeSessionId,
-        targetGroupId: effectiveTargetGroupId,
-        scores,
-        note,
-        updatedAt: new Date().toISOString(),
+      void (async () => {
+        const payloadHash = computeBallotPayloadHash({
+          sessionId: activeSessionId,
+          targetGroupId: effectiveTargetGroupId,
+          scores,
+          note,
+        });
+        const previous = await loadDraft(draftKey).catch(() => undefined);
+        if (sequence !== draftSaveSequenceRef.current) return;
+        await saveDraft({
+          key: draftKey,
+          sessionId: activeSessionId,
+          targetGroupId: effectiveTargetGroupId,
+          scores,
+          note,
+          idempotencyKey:
+            previous?.payloadHash === payloadHash ? previous.idempotencyKey : undefined,
+          payloadHash,
+          updatedAt: new Date().toISOString(),
+        });
+      })().catch((err) => {
+        if (sequence === draftSaveSequenceRef.current) {
+          setServerError(`Không thể lưu bản nháp vào thiết bị: ${classifyError(err).userMessage}`);
+        }
       });
     }, 350);
     return () => clearTimeout(timer);
@@ -293,8 +316,44 @@ export const CloudScoringPage: React.FC = () => {
     if (submitting || !currentGroup || !effectiveTargetGroupId || !canSubmit) return;
     setServerError(null);
     setSubmitting(true);
+    // Invalidate any debounced autosave already in flight before persisting this submit key.
+    draftSaveSequenceRef.current += 1;
 
-    const idempotencyKey = createIdempotencyKey('ballot');
+    const payloadHash = computeBallotPayloadHash({
+      sessionId: bundle.session.id,
+      targetGroupId: effectiveTargetGroupId,
+      scores,
+      note,
+    });
+    let idempotencyKey: string;
+    try {
+      const previous = await loadDraft(draftKey);
+      idempotencyKey =
+        previous?.payloadHash === payloadHash && previous.idempotencyKey
+          ? previous.idempotencyKey
+          : createIdempotencyKey('ballot');
+
+      // Persist the key before the network request. A page reload after a server
+      // commit but before its response can then replay exactly the same request.
+      await saveDraft({
+        key: draftKey,
+        sessionId: bundle.session.id,
+        targetGroupId: effectiveTargetGroupId,
+        scores,
+        note,
+        idempotencyKey,
+        payloadHash,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (storageErr) {
+      pushToast(
+        'error',
+        `Không thể lưu an toàn khóa gửi phiếu trên thiết bị: ${classifyError(storageErr).userMessage}. Chưa gửi dữ liệu lên máy chủ.`,
+      );
+      setSubmitting(false);
+      setConfirmOpen(false);
+      return;
+    }
 
     if (!isOnline) {
       try {
@@ -327,26 +386,43 @@ export const CloudScoringPage: React.FC = () => {
         scores,
         note,
         idempotencyKey,
+        expectedEvaluatorId: profile.id,
       });
-      await deleteDraft(draftKey);
       markSyncedNow();
       await queryClient.invalidateQueries({ queryKey: ['ballots', bundle.session.id] });
       setConfirmOpen(false);
-      pushToast('success', `Đã đồng bộ phiếu chấm lên Supabase cho ${currentGroup.name}.`);
+      try {
+        await deleteDraft(draftKey);
+        pushToast('success', `Đã đồng bộ phiếu chấm lên Supabase cho ${currentGroup.name}.`);
+      } catch {
+        // The server already committed this idempotency key. A local cleanup
+        // failure must not be reported as a failed submission or enqueue a new key.
+        pushToast(
+          'warning',
+          `Phiếu của ${currentGroup.name} đã được máy chủ xác nhận, nhưng bản nháp cục bộ chưa xóa được. Hãy kiểm tra lịch sử trước khi thao tác lại.`,
+        );
+      }
     } catch (err) {
       const classified = classifyError(err);
       setServerError(classified.userMessage);
       if (classified.code === 'NETWORK_ERROR' || classified.code === 'TIMEOUT_ERROR') {
-        await enqueueOfflineBallot({
-          sessionId: bundle.session.id,
-          targetGroupId: effectiveTargetGroupId,
-          targetGroupName: currentGroup.name,
-          scores,
-          note,
-          idempotencyKey,
-          draftKey,
-        });
-        pushToast('warning', 'Lỗi kết nối / hết thời gian chờ — Phiếu đã vào hàng đợi đồng bộ lại với cùng khóa idempotency.');
+        try {
+          await enqueueOfflineBallot({
+            sessionId: bundle.session.id,
+            targetGroupId: effectiveTargetGroupId,
+            targetGroupName: currentGroup.name,
+            scores,
+            note,
+            idempotencyKey,
+            draftKey,
+          });
+          setServerError(null);
+          pushToast('warning', 'Lỗi kết nối / hết thời gian chờ — Phiếu đã vào hàng đợi đồng bộ lại với cùng khóa idempotency.');
+        } catch (queueErr) {
+          const queueError = classifyError(queueErr);
+          setServerError(queueError.userMessage);
+          pushToast('error', `Không lưu được phiếu chờ trên thiết bị: ${queueError.userMessage}`);
+        }
       } else {
         pushToast('error', classified.userMessage);
       }

@@ -1,4 +1,4 @@
-import { createIdempotencyKey } from '@/lib/utils/retry';
+import { computeBackoffDelay, createIdempotencyKey } from '@/lib/utils/retry';
 import type { PendingSubmission, SyncState } from '@/types/domain';
 
 export function computeBallotPayloadHash(params: {
@@ -57,21 +57,38 @@ export function createPendingSubmission(params: {
   };
 }
 
+export const MAX_AUTOMATIC_SYNC_RETRIES = 6;
+
 export function transitionSyncState(
   item: PendingSubmission,
   nextState: SyncState,
   errorMessage?: string,
+  retryable = false,
 ): PendingSubmission {
+  const now = Date.now();
+  const attempts =
+    nextState === 'FAILED' || nextState === 'CONFLICT'
+      ? item.attempts + 1
+      : item.attempts;
+  const nextAttemptAt =
+    nextState === 'FAILED' && retryable && attempts <= MAX_AUTOMATIC_SYNC_RETRIES
+      ? new Date(now + computeBackoffDelay(attempts - 1)).toISOString()
+      : undefined;
+
   return {
     ...item,
     syncState: nextState,
-    attempts:
-      nextState === 'FAILED' || nextState === 'CONFLICT'
-        ? item.attempts + 1
-        : item.attempts,
+    attempts,
+    nextAttemptAt,
     lastError: errorMessage,
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date(now).toISOString(),
   };
+}
+
+export function isAutomaticRetryDue(item: PendingSubmission, now = Date.now()): boolean {
+  if (item.syncState !== 'FAILED' || !item.nextAttemptAt) return false;
+  const retryAt = Date.parse(item.nextAttemptAt);
+  return Number.isFinite(retryAt) && retryAt <= now;
 }
 
 export function shouldRetainPendingItem(item: PendingSubmission): boolean {
@@ -89,3 +106,34 @@ export function isSyncableQueueItem(item: PendingSubmission, userId: string | nu
   if (!isItemOwnedByUser(item, userId)) return false;
   return item.syncState === 'PENDING_SYNC' || item.syncState === 'FAILED' || item.syncState === 'AUTH_REQUIRED';
 }
+export const SYNCING_STALE_AFTER_MS = 2 * 60 * 1000;
+
+/**
+ * A tab may be closed after persisting SYNCING but before it records the result.
+ * Recover only old leases; active queue workers remain protected by the cross-tab
+ * lock and the server-side idempotency key.
+ */
+export function isStaleSyncingSubmission(
+  item: PendingSubmission,
+  now = Date.now(),
+  staleAfterMs = SYNCING_STALE_AFTER_MS,
+): boolean {
+  if (item.syncState !== 'SYNCING') return false;
+  const updatedAt = Date.parse(item.updatedAt);
+  return !Number.isFinite(updatedAt) || now - updatedAt >= staleAfterMs;
+}
+
+export function recoverStaleSyncingSubmission(
+  item: PendingSubmission,
+  now = Date.now(),
+  staleAfterMs = SYNCING_STALE_AFTER_MS,
+): PendingSubmission {
+  if (!isStaleSyncingSubmission(item, now, staleAfterMs)) return item;
+  return {
+    ...item,
+    syncState: 'PENDING_SYNC',
+    lastError: 'Lần đồng bộ trước bị gián đoạn. Phiếu được khôi phục và sẽ thử lại bằng cùng idempotency key.',
+    updatedAt: new Date(now).toISOString(),
+  };
+}
+

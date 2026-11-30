@@ -1,7 +1,5 @@
 import React, {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -13,34 +11,8 @@ import { getSupabaseClient } from '@/lib/supabase/client';
 import { logStructuredError } from '@/lib/utils/errors';
 import { supabaseApi } from '@/services/supabase-api';
 import type { Profile, SystemRole } from '@/types/domain';
-import type { Session, User } from '@supabase/supabase-js';
-
-export type AuthStatus =
-  | 'INITIALIZING'
-  | 'UNCONFIGURED'
-  | 'UNAUTHENTICATED'
-  | 'AUTHENTICATING'
-  | 'PROFILE_LOADING'
-  | 'AUTHENTICATED'
-  | 'PROFILE_ERROR'
-  | 'DISABLED_ACCOUNT'
-  | 'SESSION_EXPIRED';
-
-interface AuthContextValue {
-  status: AuthStatus;
-  user: User | null;
-  session: Session | null;
-  profile: Profile | null;
-  authError: string | null;
-  signIn: (email: string, password: string) => Promise<void>;
-  signUp: (fullName: string, email: string, password: string) => Promise<{ needsEmailConfirm: boolean }>;
-  sendPasswordReset: (email: string) => Promise<void>;
-  signOut: () => Promise<void>;
-  refreshProfile: () => Promise<void>;
-  hasRole: (roles: SystemRole[]) => boolean;
-}
-
-const AuthContext = createContext<AuthContextValue | null>(null);
+import { AuthContext, type AuthContextValue, type AuthStatus } from './auth-context-value';
+import type { Session } from '@supabase/supabase-js';
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [status, setStatus] = useState<AuthStatus>(
@@ -77,9 +49,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return;
       }
 
+      const isSameUser = profile?.id === nextSession.user.id;
       activeUserIdRef.current = nextSession.user.id;
       setSession(nextSession);
-      setStatus((prev) => (prev === 'AUTHENTICATED' && profile?.id === nextSession.user.id ? 'AUTHENTICATED' : 'PROFILE_LOADING'));
+      if (!isSameUser) {
+        // Never keep the previous account's role/profile visible while a new profile loads.
+        setProfile(null);
+        setAuthError(null);
+      }
+      setStatus((prev) => (prev === 'AUTHENTICATED' && isSameUser ? 'AUTHENTICATED' : 'PROFILE_LOADING'));
 
       try {
         const prof = await supabaseApi.fetchProfile(nextSession.user.id);
@@ -94,13 +72,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         if (!prof.is_active) {
           const client = getSupabaseClient();
-          await client?.auth.signOut();
-          if (seq !== requestSeqRef.current) return;
+          // Commit the disabled state before signOut emits SIGNED_OUT and starts another auth event.
           activeUserIdRef.current = null;
           setSession(null);
           setProfile(null);
           setAuthError('Tài khoản của bạn đã bị quản trị viên vô hiệu hóa.');
           setStatus('DISABLED_ACCOUNT');
+          try {
+            await client?.auth.signOut();
+          } catch (signOutError) {
+            logStructuredError('AuthProvider.disabledAccountSignOut', signOutError);
+          }
           return;
         }
 
@@ -254,10 +236,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const hasRole = useCallback(
     (roles: SystemRole[]) => {
-      if (!profile || !profile.is_active) return false;
+      if (
+        status !== 'AUTHENTICATED' ||
+        !session?.user?.id ||
+        !profile ||
+        profile.id !== session.user.id ||
+        !profile.is_active
+      ) {
+        return false;
+      }
       return roles.includes(profile.system_role);
     },
-    [profile],
+    [profile, session, status],
   );
 
   const value = useMemo<AuthContextValue>(
@@ -280,10 +270,4 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
 
-export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error('useAuth phải được gọi bên trong AuthProvider');
-  }
-  return ctx;
-}
+

@@ -9,7 +9,7 @@ import {
 } from '@/components/ui/Primitives';
 import { useActiveScoringData } from '@/hooks/useActiveScoringData';
 import { useStaggerReveal } from '@/lib/gsap/motion';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 const ScoreComparisonChart = lazy(() => import('@/components/charts/ScoreComparisonChart'));
 

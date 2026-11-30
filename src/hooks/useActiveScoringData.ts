@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { APP_CONFIG } from '@/app/app-config';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { computeWeightedGroupStats, getRubricMaxTotal, sortStatsByRank } from '@/lib/analytics/scoring';
 import { subscribeToSessionRealtime } from '@/lib/supabase/realtime';
 import { supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 export function useActiveScoringData(preferredSource?: 'cloud' | 'sandbox') {
   const queryClient = useQueryClient();

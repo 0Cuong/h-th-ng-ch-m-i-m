@@ -242,6 +242,10 @@ export interface OfflineDraft {
   scores: Record<string, number>;
   note: string;
   workTitle?: string;
+  /** Stable key kept with the draft so a reload after an ambiguous submit can replay safely. */
+  idempotencyKey?: string;
+  /** Deterministic client fingerprint used only to decide whether the saved key still matches this payload. */
+  payloadHash?: string;
   updatedAt: string;
 }
 
@@ -257,6 +261,7 @@ export interface PendingSubmission {
   note: string;
   syncState: SyncState;
   attempts: number;
+  nextAttemptAt?: string;
   lastError?: string;
   createdAt: string;
   updatedAt: string;

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, type ReactNode } from 'react';
 import gsap from 'gsap';
 import { AlertTriangle, CheckCircle2, Info, X, ShieldAlert, WifiOff } from 'lucide-react';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 export const PageHeader: React.FC<{
   title: string;

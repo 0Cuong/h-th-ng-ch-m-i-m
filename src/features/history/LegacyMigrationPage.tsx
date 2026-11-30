@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArchiveRestore, CheckCircle2, Trash2 } from 'lucide-react';
 import { APP_CONFIG } from '@/app/app-config';
 import { ConfirmDialog, EmptyState, InlineAlert, PageHeader } from '@/components/ui/Primitives';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import {
   clearLegacyLocalStorageKeys,
   detectLegacyLocalStorageData,
@@ -11,7 +11,7 @@ import {
 } from '@/features/history/legacy-migration';
 import { classifyError } from '@/lib/utils/errors';
 import { supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 import { loadSandboxState, saveSandboxState } from '@/lib/storage/indexeddb';
 
 export const LegacyMigrationPage: React.FC = () => {

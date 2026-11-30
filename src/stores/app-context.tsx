@@ -35,6 +35,7 @@ import {
   createPendingSubmission,
   isItemOwnedByUser,
   isSyncableQueueItem,
+  isAutomaticRetryDue,
   recoverStaleSyncingSubmission,
   transitionSyncState,
 } from '@/lib/storage/offline-queue';
@@ -83,7 +84,7 @@ interface AppContextValue {
     idempotencyKey?: string;
     draftKey?: string;
   }) => Promise<PendingSubmission>;
-  syncPendingQueue: () => Promise<{ synced: number; failed: number }>;
+  syncPendingQueue: (force?: boolean) => Promise<{ synced: number; failed: number }>;
   removePendingItem: (id: string) => Promise<void>;
   // Local Sandbox state (explicitly labeled as local IndexedDB practice mode)
   sandbox: SandboxStateRecord;
@@ -328,7 +329,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [allPendingSubmissions, currentUserId],
   );
 
-  const syncPendingQueue = useCallback(async (): Promise<{ synced: number; failed: number }> => {
+  const syncPendingQueue = useCallback(async (force = true): Promise<{ synced: number; failed: number }> => {
     if (!isOnline || authStatus !== 'AUTHENTICATED' || !currentUserId) {
       return { synced: 0, failed: pendingSubmissions.length };
     }
@@ -352,7 +353,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           await Promise.all(recoveredWrites.map((item) => putPendingSubmission(item)));
           setAllPendingSubmissions(recoveredItems);
         }
-        const mySyncables = recoveredItems.filter((item) => isSyncableQueueItem(item, currentUserId));
+        const mySyncables = recoveredItems.filter(
+          (item) =>
+            isSyncableQueueItem(item, currentUserId) &&
+            (force || item.syncState !== 'FAILED' || isAutomaticRetryDue(item)),
+        );
         let synced = 0;
         let failed = 0;
 
@@ -382,7 +387,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                   ? 'AUTH_REQUIRED'
                   : 'FAILED';
             await putPendingSubmission(
-              transitionSyncState(syncingItem, nextState, classified.userMessage),
+              transitionSyncState(syncingItem, nextState, classified.userMessage, classified.retryable),
             );
             failed += 1;
           }
@@ -398,7 +403,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } finally {
       syncInFlightRef.current = false;
     }
-  }, [authStatus, currentUserId, isOnline, markSyncedNow, pendingSubmissions.length]);
+  }, [authStatus, currentUserId, force, isOnline, markSyncedNow, pendingSubmissions.length]);
 
   // Automatic queue recovery on reconnect / authentication / tab focus
   useEffect(() => {
@@ -407,10 +412,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       (item) =>
         item.syncState === 'PENDING_SYNC' ||
         item.syncState === 'AUTH_REQUIRED' ||
-        item.syncState === 'SYNCING',
+        item.syncState === 'SYNCING' ||
+        isAutomaticRetryDue(item),
     );
     if (hasPending) {
-      void syncPendingQueue().then((res) => {
+      void syncPendingQueue(false).then((res) => {
         if (res.synced > 0) {
           pushToast('success', `Đã tự động đồng bộ ${res.synced} phiếu chờ lên Supabase.`);
         }
@@ -423,7 +429,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return;
-      void syncPendingQueue().then((res) => {
+      void syncPendingQueue(false).then((res) => {
         if (res.synced > 0) {
           pushToast('success', `Đã khôi phục và đồng bộ ${res.synced} phiếu chờ lên Supabase.`);
         }
@@ -432,6 +438,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [pushToast, syncPendingQueue]);
+
+  // Schedule a bounded retry for transient failures. Permanent errors, conflicts,
+  // authentication failures and exhausted retries remain manual-recovery items.
+  useEffect(() => {
+    if (!isOnline || authStatus !== 'AUTHENTICATED' || !currentUserId) return;
+    const retryTimes = pendingSubmissions
+      .filter((item) => item.syncState === 'FAILED' && item.nextAttemptAt)
+      .map((item) => Date.parse(item.nextAttemptAt as string))
+      .filter((time) => Number.isFinite(time));
+    if (retryTimes.length === 0) return;
+    const nextRetryAt = Math.min(...retryTimes);
+    const timer = window.setTimeout(() => {
+      void syncPendingQueue(false);
+    }, Math.max(0, nextRetryAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [authStatus, currentUserId, isOnline, pendingSubmissions, syncPendingQueue]);
 
   // Local Sandbox Mutations
   const persistSandbox = useCallback(async (next: SandboxStateRecord) => {

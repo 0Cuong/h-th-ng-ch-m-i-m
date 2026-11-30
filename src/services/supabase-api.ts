@@ -385,6 +385,15 @@ export const supabaseApi = {
     );
   },
 
+  async canSubmitSessionBallot(sessionId: string): Promise<boolean> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('can_submit_session_ballot', {
+      p_session_id: sessionId,
+    });
+    if (error) throw logStructuredError('canSubmitSessionBallot', error);
+    return data === true;
+  },
+
   async createSessionWizard(params: {
     class_id: string;
     title: string;

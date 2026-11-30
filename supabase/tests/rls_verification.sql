@@ -69,7 +69,27 @@ begin
     raise exception 'SECURITY FAILURE: anon holds unexpected EXECUTE privilege on sensitive functions.';
   end if;
   raise notice 'PASS 4: Trigger functions and RPCs are locked against anon.';
-end $$;
+end $;
+
+-- 4b. Function search paths are pinned and obsolete Storage RPC helper removed.
+do $
+declare
+  v_search_path text[];
+begin
+  select proconfig into v_search_path
+  from pg_proc
+  where oid = 'public.set_updated_at()'::regprocedure;
+
+  if v_search_path is null or not (v_search_path @> array['search_path=pg_catalog']) then
+    raise exception 'SECURITY FAILURE: set_updated_at must pin search_path to pg_catalog.';
+  end if;
+
+  if to_regprocedure('public.is_safe_uuid(text)') is not null then
+    raise exception 'SECURITY FAILURE: obsolete is_safe_uuid helper is still exposed.';
+  end if;
+
+  raise notice 'PASS 4b: Trigger helper search_path is pinned and obsolete Storage helper is removed.';
+end $;
 
 -- 5. Verify multi-persona DB constraints, anti-self-scoring, cross-class isolation, and state machine
 --    Note: Uses dummy auth.users inserts inside rolled-back transaction (requires postgres/service_role in SQL Editor).

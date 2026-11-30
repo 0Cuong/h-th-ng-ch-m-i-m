@@ -954,6 +954,9 @@ grant execute on function public.safe_uuid(text) to authenticated;
 
 revoke all on function public.guard_session_insert_draft() from public, anon, authenticated;
 revoke all on function public.guard_group_class_reassignment() from public, anon, authenticated;
+revoke all on function public.guard_session_status_direct_update() from public, anon, authenticated;
+revoke all on function public.guard_ballot_group_scope() from public, anon, authenticated;
+revoke all on function public.guard_session_member_group_scope() from public, anon, authenticated;
 
 revoke all on function public.can_manage_profile(uuid) from public, anon;
 grant execute on function public.can_manage_profile(uuid) to authenticated;

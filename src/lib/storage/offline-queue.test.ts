@@ -59,6 +59,13 @@ test('offline queue creates unique idempotency keys, deterministic payloadHash, 
   assert.equal(recovered.syncState, 'PENDING_SYNC');
   assert.equal(recovered.idempotencyKey, syncing.idempotencyKey);
   assert.equal(isSyncableQueueItem(recovered, 'user-a'), true);
+  const recoveredImmediatelyAfterLock = recoverStaleSyncingSubmission(
+    syncing,
+    Date.parse(syncing.updatedAt) + 10,
+    0,
+  );
+  assert.equal(recoveredImmediatelyAfterLock.syncState, 'PENDING_SYNC');
+  assert.equal(recoveredImmediatelyAfterLock.idempotencyKey, syncing.idempotencyKey);
 
   const authReq = transitionSyncState(syncing, 'AUTH_REQUIRED', 'Session expired');
   assert.equal(authReq.attempts, 0);

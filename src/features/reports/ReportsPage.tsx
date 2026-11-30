@@ -10,7 +10,7 @@ import {
   type JsonBackupPayload,
 } from '@/features/reports/export';
 import { useActiveScoringData } from '@/hooks/useActiveScoringData';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 export const ReportsPage: React.FC = () => {
   const data = useActiveScoringData();

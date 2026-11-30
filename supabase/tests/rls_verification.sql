@@ -53,6 +53,44 @@ begin
   raise notice 'PASS 3: audit_logs is immutable.';
 end $$;
 
+-- 3b. Verify RLS auth.uid() lookups use InitPlan-friendly scalar subqueries.
+do $
+declare
+  v_policy record;
+  v_expression text;
+begin
+  for v_policy in
+    select * from (values
+      ('attachments', 'attachments_delete'),
+      ('attachments', 'attachments_insert'),
+      ('ballot_scores', 'ballot_scores_select'),
+      ('ballots', 'ballots_select'),
+      ('classes', 'classes_delete'),
+      ('classes', 'classes_insert'),
+      ('profiles', 'profiles_update_self_or_super'),
+      ('scoring_sessions', 'sessions_insert')
+    ) as expected(tablename, policyname)
+  loop
+    select coalesce(qual, '') || ' ' || coalesce(with_check, '')
+      into v_expression
+    from pg_policies
+    where schemaname = 'public'
+      and tablename = v_policy.tablename
+      and policyname = v_policy.policyname;
+
+    if v_expression is null then
+      raise exception 'PERFORMANCE FAILURE: expected policy %.% does not exist.',
+        v_policy.tablename, v_policy.policyname;
+    end if;
+
+    if position('select auth.uid()' in lower(v_expression)) = 0 then
+      raise exception 'PERFORMANCE FAILURE: policy %.% must use (select auth.uid()) for InitPlan evaluation.',
+        v_policy.tablename, v_policy.policyname;
+    end if;
+  end loop;
+  raise notice 'PASS 3b: all eight targeted policies use InitPlan-friendly auth.uid() subqueries.';
+end $;
+
 -- 4. Verify anon does NOT hold EXECUTE privilege on critical RPCs or trigger functions
 do $$
 begin

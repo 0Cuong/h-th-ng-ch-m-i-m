@@ -34,7 +34,7 @@ Nhánh hardening có **13 migrations**. Database mới phải áp dụng tuần 
 
 1. Tạo một Supabase test project riêng; không dùng production để thử migration.
 2. Backup database trước mỗi đợt schema change.
-3. Liên kết CLI với test project và chạy `supabase db push` sau khi đối chiếu migration history.
+3. Liên kết CLI với test project và chạy `supabase db push --remote --yes` sau khi đối chiếu migration history và xác nhận đúng Project Ref. CLI v3 mặc định thao tác database local nếu không có `--remote`.
 4. Chạy kiểm thử RLS/integrity và kiểm tra các vai trò Super Admin, Admin, Teacher, Judge, Group Member, Viewer, Disabled.
 5. Chỉ sau khi test project sạch và project có dữ liệu đều đạt mới lên kế hoạch áp dụng production.
 

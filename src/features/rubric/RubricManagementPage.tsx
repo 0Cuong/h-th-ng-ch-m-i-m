@@ -16,7 +16,7 @@ import { logStructuredError } from '@/lib/utils/errors';
 import { createIdempotencyKey } from '@/lib/utils/retry';
 import { rubricCriterionSchema } from '@/schemas/validation';
 import { supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 import type { CommentTemplate, RubricCriterion } from '@/types/domain';
 
 export const RubricManagementPage: React.FC = () => {

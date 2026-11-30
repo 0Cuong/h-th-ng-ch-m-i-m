@@ -463,6 +463,8 @@ declare
   v_unknown_key text;
   v_criteria_count integer;
   v_rubric_total numeric(8,2);
+  v_previous_scores jsonb;
+  v_revision_history_id bigint;
 begin
   if v_uid is null then
     raise exception 'AUTH_ERROR: Bạn cần đăng nhập để gửi phiếu chấm.';
@@ -893,7 +895,7 @@ returns public.classes
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_uid uuid := auth.uid();
   v_profile public.profiles;
@@ -943,7 +945,7 @@ begin
 
   return v_class;
 end;
-$;
+$$;
 
 revoke all on function public.create_class_tx(text, text, text) from public, anon;
 grant execute on function public.create_class_tx(text, text, text) to authenticated;

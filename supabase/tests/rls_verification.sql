@@ -320,8 +320,17 @@ begin
     raise exception 'SECURITY FAILURE: Teacher B escalated own role to SUPER_ADMIN!';
   end if;
 
-  -- Test G: Disabled user blocked even if owning or calling RPC
+  -- Test G: Disabled user can read only its own status row, but cannot update or access others.
   perform set_config('request.jwt.claim.sub', v_disabled::text, true);
+  select count(*) into v_visible from public.profiles where id = v_disabled;
+  if v_visible <> 1 then
+    raise exception 'AUTH FAILURE: Disabled account cannot read its own profile status.';
+  end if;
+  select count(*) into v_visible from public.profiles where id = v_teacher_a;
+  if v_visible <> 0 then
+    raise exception 'SECURITY FAILURE: Disabled account read another user profile.';
+  end if;
+
   v_blocked := false;
   begin
     perform public.update_my_profile_tx('Disabled Attacker', 'dark', true);

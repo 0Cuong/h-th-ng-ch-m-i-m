@@ -12,7 +12,7 @@ Repository có `.env.production` chứa URL và Publishable key dùng để buil
 
 ## 2. Migrations hiện tại
 
-Nhánh hardening có **14 migrations**. Database mới phải áp dụng tuần tự từ 001 đến 014:
+Nhánh hardening có **15 migrations**. Database mới phải áp dụng tuần tự từ 001 đến 015:
 
 1. `202611300001_initial_schema.sql` — Schema nghiệp vụ, enum, constraints, indexes, profile provisioning và triggers.
 2. `202611300002_rpc_and_triggers.sql` — RPC chấm điểm, chuyển trạng thái phiên, hủy phiếu, import legacy và trigger rubric.
@@ -28,8 +28,9 @@ Nhánh hardening có **14 migrations**. Database mới phải áp dụng tuần 
 12. `202611300012_authoritative_scoring_capability.sql` — Thêm RPC boolean phản ánh chính xác quyền gửi phiếu ở cấp session; UI không còn tự suy đoán quyền từ danh sách member một phần.
 13. `202611300013_realtime_session_members.sql` — Đưa thay đổi phân công thành viên phiên vào Realtime publication để cập nhật lại quyền chấm khi membership thay đổi.
 14. `202611300014_private_authorization_helpers.sql` — Chuyển các helper `SECURITY DEFINER` khỏi schema API `public` sang schema `private`, giữ tên wrapper `SECURITY INVOKER` cho policy và client compatibility; schema `private` không được expose qua PostgREST.
+15. `202611300015_attachment_scope_guard.sql` — Trigger kiểm tra `class_id`, `session_id`, `group_id` của attachment thuộc cùng một lớp và Storage path bắt đầu bằng đúng class/group folder.
 
-**Không sửa hoặc chạy lặp thủ công các migration đã được ghi nhận trong `supabase_migrations.schema_migrations`.** Khi project đã có migrations 001–007, đối chiếu migration history và chỉ áp dụng các migration 008–014 còn thiếu bằng Supabase CLI. Không chạy lại migrations đã ghi nhận.
+**Không sửa hoặc chạy lặp thủ công các migration đã được ghi nhận trong `supabase_migrations.schema_migrations`.** Khi project đã có migrations 001–007, đối chiếu migration history và chỉ áp dụng các migration 008–015 còn thiếu bằng Supabase CLI. Không chạy lại migrations đã ghi nhận.
 
 ### Luồng an toàn đề xuất
 
@@ -39,7 +40,7 @@ Nhánh hardening có **14 migrations**. Database mới phải áp dụng tuần 
 4. Chạy kiểm thử RLS/integrity và kiểm tra các vai trò Super Admin, Admin, Teacher, Judge, Group Member, Viewer, Disabled.
 5. Chỉ sau khi test project sạch và project có dữ liệu đều đạt mới lên kế hoạch áp dụng production.
 
-CI hiện dựng Supabase local sạch, áp dụng migrations và chạy `supabase/tests/rls_verification.sql` bằng `psql` trong một transaction có `ON_ERROR_STOP=1`. Workflow cũng kiểm tra seed hai lần và xác minh số lượng dữ liệu mẫu; trạng thái lần chạy mới nhất cần đối chiếu ở PR trước khi rollout. Điều này là bằng chứng cho database local dùng trong CI, không chứng minh migration đã được áp dụng vào Supabase project thật của bạn.
+CI hiện dựng Supabase local sạch, áp dụng migrations và chạy `supabase/tests/rls_verification.sql` bằng `psql` trong một transaction có `ON_ERROR_STOP=1`. Workflow cũng kiểm tra seed hai lần, số lượng dữ liệu mẫu và cross-class attachment integrity; luôn đối chiếu run mới nhất trên PR trước khi rollout. Điều này là bằng chứng cho database local dùng trong CI, không chứng minh migration đã được áp dụng vào Supabase project thật của bạn.
 
 ## 3. Khởi tạo Super Admin đầu tiên
 

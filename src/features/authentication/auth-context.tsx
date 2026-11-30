@@ -10,9 +10,9 @@ import { APP_CONFIG } from '@/app/app-config';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { logStructuredError } from '@/lib/utils/errors';
 import { supabaseApi } from '@/services/supabase-api';
-import type { Profile } from '@/types/domain';
-import { AuthContext, type AuthStatus } from './auth-context-value';
-import type { Session, User } from '@supabase/supabase-js';
+import type { Profile, SystemRole } from '@/types/domain';
+import { AuthContext, type AuthContextValue, type AuthStatus } from './auth-context-value';
+import type { Session } from '@supabase/supabase-js';
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [status, setStatus] = useState<AuthStatus>(

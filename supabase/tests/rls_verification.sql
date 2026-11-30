@@ -229,6 +229,9 @@ begin
     (v_sess_a, v_judge_g1, 'JUDGE', v_group_a1, true),
     (v_sess_a, v_member_g1, 'GROUP_MEMBER', v_group_a2, true);
 
+  -- The insert above intentionally runs as postgres with an empty JWT subject.
+  -- Restore the evaluator identity before testing its authenticated capability.
+  perform set_config('request.jwt.claim.sub', v_judge_g1::text, true);
   -- Authoritative session capability must mirror the exact backend eligibility rules.
   if not public.can_submit_session_ballot(v_sess_a) then
     raise exception 'PERMISSION FAILURE: assigned active Judge was not recognized as eligible.';

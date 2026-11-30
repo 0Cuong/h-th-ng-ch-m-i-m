@@ -199,7 +199,15 @@ jobs:
           psql "$DB_URL" --set ON_ERROR_STOP=1 --file supabase/tests/rls_verification.sql
 
       - name: Run independent-connection concurrency regressions
-        run: bash supabase/tests/concurrency.sh "$DB_URL"
+        shell: bash
+        run: |
+          DB_URL="$(supabase status --output env | awk -F '"' '$1 == "DB_URL=" { print $2; exit }')"
+          if [ -z "$DB_URL" ]; then
+            echo "::error::Could not resolve the local Supabase DB_URL for concurrency tests."
+            supabase status
+            exit 1
+          fi
+          bash supabase/tests/concurrency.sh "$DB_URL"
 
       - name: Stop local Supabase stack
         if: always()

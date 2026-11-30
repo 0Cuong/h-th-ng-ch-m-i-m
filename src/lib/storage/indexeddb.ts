@@ -27,6 +27,12 @@ export interface UserPreferencesRecord {
   lastSyncedAt: string | null;
 }
 
+interface QueueSyncLeaseRecord {
+  id: 'queue';
+  token: string;
+  expiresAt: number;
+}
+
 interface ScoringDBSchema extends DBSchema {
   drafts: {
     key: string;
@@ -44,12 +50,17 @@ interface ScoringDBSchema extends DBSchema {
     key: string;
     value: UserPreferencesRecord;
   };
+  sync_leases: {
+    key: 'queue';
+    value: QueueSyncLeaseRecord;
+  };
 }
 
 const DB_NAME = '0cuong_scoring_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<ScoringDBSchema>> | null = null;
+let dbInstance: IDBPDatabase<ScoringDBSchema> | null = null;
 
 export function getLocalDB(): Promise<IDBPDatabase<ScoringDBSchema>> {
   if (!dbPromise) {
@@ -67,20 +78,34 @@ export function getLocalDB(): Promise<IDBPDatabase<ScoringDBSchema>> {
         if (!db.objectStoreNames.contains('preferences')) {
           db.createObjectStore('preferences', { keyPath: 'id' });
         }
+        if (!db.objectStoreNames.contains('sync_leases')) {
+          db.createObjectStore('sync_leases', { keyPath: 'id' });
+        }
       },
       blocked() {
         console.warn('[IndexedDB] Upgrade bị chặn bởi tab khác đang mở.');
       },
       blocking() {
+        // A newer app version is waiting for this connection. Release it so
+        // the schema upgrade can finish instead of leaving every other tab blocked.
+        dbInstance?.close();
+        dbInstance = null;
         dbPromise = null;
       },
       terminated() {
+        dbInstance = null;
         dbPromise = null;
       },
-    }).catch((err) => {
-      dbPromise = null;
-      throw err;
-    });
+    })
+      .then((db) => {
+        dbInstance = db;
+        return db;
+      })
+      .catch((err) => {
+        dbPromise = null;
+        dbInstance = null;
+        throw err;
+      });
   }
   return dbPromise;
 }
@@ -179,10 +204,16 @@ export async function savePreferences(prefs: UserPreferencesRecord): Promise<voi
 }
 
 /**
- * Cross-tab lease lock to prevent two open browser tabs from flushing the offline queue concurrently.
+ * Cross-tab exclusive queue lease. Web Locks is preferred; IndexedDB readwrite
+ * transactions provide an atomic compare-and-set fallback. Never run an unlocked
+ * queue worker when browser storage is unavailable.
  */
 export async function withQueueSyncLease<T>(fn: () => Promise<T>): Promise<T | null> {
-  if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.locks &&
+    typeof navigator.locks.request === 'function'
+  ) {
     return navigator.locks.request(
       'steam_van12_queue_sync',
       { ifAvailable: true },
@@ -193,27 +224,65 @@ export async function withQueueSyncLease<T>(fn: () => Promise<T>): Promise<T | n
     );
   }
 
-  const LEASE_KEY = 'steam_van12_sync_lease';
-  const now = Date.now();
-  try {
-    const raw = localStorage.getItem(LEASE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as { expiresAt: number };
-      if (parsed.expiresAt > now) {
-        return null;
-      }
+  const LEASE_DURATION_MS = 5 * 60 * 1000;
+  const LEASE_RENEW_INTERVAL_MS = 60 * 1000;
+  const token =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+
+  const writeLease = async (expiresAt: number, onlyIfOwned: boolean): Promise<boolean> => {
+    const db = await getLocalDB();
+    const tx = db.transaction('sync_leases', 'readwrite');
+    const existing = await tx.store.get('queue');
+    if (onlyIfOwned && existing?.token !== token) {
+      await tx.done;
+      return false;
     }
-    const token = `${now}_${Math.random().toString(36).slice(2, 8)}`;
-    localStorage.setItem(LEASE_KEY, JSON.stringify({ token, expiresAt: now + 30_000 }));
+    if (!onlyIfOwned && existing && existing.expiresAt > Date.now()) {
+      await tx.done;
+      return false;
+    }
+    await tx.store.put({ id: 'queue', token, expiresAt });
+    await tx.done;
+    return true;
+  };
+
+  try {
+    const acquired = await writeLease(Date.now() + LEASE_DURATION_MS, false);
+    if (!acquired) return null;
+
+    let renewalInFlight = false;
+    const renewalTimer = setInterval(() => {
+      if (renewalInFlight) return;
+      renewalInFlight = true;
+      void writeLease(Date.now() + LEASE_DURATION_MS, true)
+        .catch((err) => {
+          console.warn('[OfflineQueue] Không thể gia hạn khóa đồng bộ IndexedDB.', err);
+        })
+        .finally(() => {
+          renewalInFlight = false;
+        });
+    }, LEASE_RENEW_INTERVAL_MS);
+
     try {
       return await fn();
     } finally {
-      const current = localStorage.getItem(LEASE_KEY);
-      if (current && current.includes(token)) {
-        localStorage.removeItem(LEASE_KEY);
+      clearInterval(renewalTimer);
+      try {
+        const db = await getLocalDB();
+        const tx = db.transaction('sync_leases', 'readwrite');
+        const existing = await tx.store.get('queue');
+        if (existing?.token === token) {
+          await tx.store.delete('queue');
+        }
+        await tx.done;
+      } catch (err) {
+        console.warn('[OfflineQueue] Không thể giải phóng khóa đồng bộ IndexedDB.', err);
       }
     }
-  } catch {
-    return fn();
+  } catch (err) {
+    console.error('[OfflineQueue] Không thể thiết lập khóa đồng bộ an toàn; đồng bộ đã bị chặn.', err);
+    return null;
   }
 }

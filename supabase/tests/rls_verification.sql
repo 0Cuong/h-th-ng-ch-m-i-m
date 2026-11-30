@@ -81,6 +81,8 @@ declare
   v_group_a1 uuid := gen_random_uuid();
   v_group_a2 uuid := gen_random_uuid();
   v_sess_a uuid;
+  v_bad_sess uuid;
+  v_visible integer;
   v_crit_1 uuid;
   v_crit_2 uuid;
   v_ballot public.ballots;
@@ -121,12 +123,47 @@ begin
     v_class_a,
     'Phiên kiểm thử A',
     'Test',
-    '{"teacher_weight_enabled": true, "self_scoring_enabled": false}'::jsonb,
+    '{"teacher_weight_enabled": true, "self_scoring_enabled": false, "allow_ballot_editing": true}'::jsonb,
     '[{"code":"TC1","name":"Tiêu chí 1","max_score":60,"default_score":50},{"code":"TC2","name":"Tiêu chí 2","max_score":40,"default_score":30}]'::jsonb
   )).id;
 
   select id into v_crit_1 from public.rubric_criteria where session_id = v_sess_a and code = 'TC1';
   select id into v_crit_2 from public.rubric_criteria where session_id = v_sess_a and code = 'TC2';
+
+  -- Test 0: authenticated users cannot insert a session that is already OPEN.
+  v_blocked := false;
+  begin
+    insert into public.scoring_sessions (class_id, title, status, created_by)
+    values (v_class_a, 'Direct OPEN must fail', 'OPEN', v_teacher_a);
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'INTEGRITY FAILURE: direct INSERT created an OPEN session!';
+  end if;
+
+  -- Test 0b: transition to OPEN must reject a rubric whose total is not 100.
+  v_bad_sess := (public.create_session_tx(
+    v_class_a,
+    'Phiên rubric sai tổng',
+    'Expected to remain DRAFT',
+    '{}'::jsonb,
+    '[{"code":"TC1","name":"Tiêu chí thiếu điểm","max_score":60,"default_score":30}]'::jsonb
+  )).id;
+  v_blocked := false;
+  begin
+    perform public.transition_session_status(v_bad_sess, 'OPEN', '');
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'INTEGRITY FAILURE: session with a 60-point rubric was opened!';
+  end if;
+
+  -- Safe UUID parser must return NULL, not throw, for malformed Storage folder names.
+  if public.safe_uuid('not-a-uuid') is not null then
+    raise exception 'SECURITY FAILURE: safe_uuid accepted malformed input!';
+  end if;
 
   -- Open session
   perform public.transition_session_status(v_sess_a, 'OPEN', '');
@@ -158,7 +195,7 @@ begin
     raise exception 'INTEGRITY FAILURE: Server computed wrong total_score %', v_ballot.total_score;
   end if;
 
-  -- Test C: Reusing same idempotency_key with DIFFERENT payload must raise CONFLICT
+  -- Test C: Reusing same idempotency_key with DIFFERENT payload must raise CONFLICT.
   v_blocked := false;
   begin
     perform public.submit_ballot_tx(v_sess_a, v_group_a2, jsonb_build_object(v_crit_1::text, 60, v_crit_2::text, 40), 'Tampered', 'idem-valid-1');
@@ -167,6 +204,29 @@ begin
   end;
   if not v_blocked then
     raise exception 'SECURITY FAILURE: Idempotency key accepted differing payload!';
+  end if;
+
+  -- Test C2: a previous key must remain idempotent after a later allowed revision.
+  v_ballot := public.submit_ballot_tx(
+    v_sess_a,
+    v_group_a2,
+    jsonb_build_object(v_crit_1::text, 60, v_crit_2::text, 40),
+    'Edited revision',
+    'idem-valid-2'
+  );
+  if v_ballot.revision <> 2 or v_ballot.total_score <> 100 then
+    raise exception 'INTEGRITY FAILURE: second ballot revision was not stored correctly.';
+  end if;
+
+  v_ballot := public.submit_ballot_tx(
+    v_sess_a,
+    v_group_a2,
+    jsonb_build_object(v_crit_1::text, 50.5, v_crit_2::text, 32),
+    'Good',
+    'idem-valid-1'
+  );
+  if v_ballot.revision <> 2 or v_ballot.total_score <> 100 then
+    raise exception 'INTEGRITY FAILURE: replaying an older key reverted or duplicated the latest ballot.';
   end if;
 
   -- Test D: GROUP_MEMBER cannot submit ballot
@@ -181,8 +241,25 @@ begin
     raise exception 'SECURITY FAILURE: GROUP_MEMBER was allowed to submit a ballot!';
   end if;
 
-  -- Test E: Teacher B (other class) cannot transition Class A session or read Class A ballots or import legacy data
+  -- Test E: Teacher B cannot access Class A scoring data or import into its session.
   perform set_config('request.jwt.claim.sub', v_teacher_b::text, true);
+  select count(*) into v_visible
+  from public.ballots
+  where session_id = v_sess_a;
+  if v_visible <> 0 then
+    raise exception 'SECURITY FAILURE: Teacher B read % ballots from Class A!', v_visible;
+  end if;
+
+  v_blocked := false;
+  begin
+    perform public.import_legacy_ballots_tx(v_sess_a, '[]'::jsonb, '{}'::jsonb, false);
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SECURITY FAILURE: Teacher B imported legacy data into Class A!';
+  end if;
+
   v_blocked := false;
   begin
     perform public.transition_session_status(v_sess_a, 'LOCKED', '');
@@ -191,6 +268,24 @@ begin
   end;
   if not v_blocked then
     raise exception 'SECURITY FAILURE: Teacher B transitioned Class A session!';
+  end if;
+
+  -- Non-manager must not enumerate the email/profile of another class.
+  select count(*) into v_visible
+  from public.profiles
+  where id = v_teacher_a;
+  if v_visible <> 0 then
+    raise exception 'PRIVACY FAILURE: Teacher B read a profile outside managed classes!';
+  end if;
+
+  v_blocked := false;
+  begin
+    perform * from public.find_active_profile_by_email(v_class_a, 'verify_ta@example.test');
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'PRIVACY FAILURE: Teacher B used email lookup outside managed class scope!';
   end if;
 
   -- Test F: Self privilege escalation blocked

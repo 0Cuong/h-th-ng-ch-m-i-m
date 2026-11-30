@@ -65,10 +65,33 @@ begin
      or has_function_privilege('anon', 'public.transition_session_status(uuid, public.session_status, text)', 'EXECUTE')
      or has_function_privilege('anon', 'public.import_legacy_ballots_tx(uuid, jsonb, jsonb, boolean)', 'EXECUTE')
      or has_function_privilege('anon', 'public.prevent_profile_privilege_escalation()', 'EXECUTE')
+     or exists (
+       select 1
+       from pg_proc p
+       join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public'
+         and p.prosecdef = true
+         and has_function_privilege('anon', p.oid, 'EXECUTE')
+     )
   then
-    raise exception 'SECURITY FAILURE: anon holds unexpected EXECUTE privilege on sensitive functions.';
+    raise exception 'SECURITY FAILURE: anon holds unexpected EXECUTE privilege on sensitive or SECURITY DEFINER functions.';
   end if;
-  raise notice 'PASS 4: Trigger functions and RPCs are locked against anon.';
+
+  if exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.prosecdef = true
+      and not exists (
+        select 1 from unnest(coalesce(p.proconfig, array[]::text[])) cfg
+        where cfg like 'search_path=%'
+      )
+  ) then
+    raise exception 'SECURITY FAILURE: a SECURITY DEFINER function has no pinned search_path.';
+  end if;
+
+  raise notice 'PASS 4: anon EXECUTE is revoked from SECURITY DEFINER functions and each one pins search_path.';
 end $;
 
 -- 4b. Function search paths are pinned and obsolete Storage RPC helper removed.

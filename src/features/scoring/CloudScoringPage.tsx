@@ -18,7 +18,6 @@ import {
   getRubricMaxTotal,
   validateBallotScores,
 } from '@/lib/analytics/scoring';
-import { canSubmitCloudBallot } from '@/lib/auth/capabilities';
 import { deleteDraft, loadDraft, saveDraft } from '@/lib/storage/indexeddb';
 import { computeBallotPayloadHash } from '@/lib/storage/offline-queue';
 import { subscribeToSessionRealtime } from '@/lib/supabase/realtime';
@@ -62,6 +61,13 @@ export const CloudScoringPage: React.FC = () => {
     enabled: isCloudReady && Boolean(activeSessionId),
   });
 
+  const canSubmitQuery = useQuery({
+    queryKey: ['can-submit-session-ballot', activeSessionId, profile?.id],
+    queryFn: () => supabaseApi.canSubmitSessionBallot(activeSessionId),
+    enabled: isCloudReady && Boolean(activeSessionId) && Boolean(profile?.id),
+    staleTime: 15_000,
+  });
+
   const ballotsQuery = useQuery({
     queryKey: ['ballots', activeSessionId],
     queryFn: ({ signal }) => supabaseApi.listBallotsBySession(activeSessionId, { signal }),
@@ -102,20 +108,9 @@ export const CloudScoringPage: React.FC = () => {
     [bundle?.members, profile?.id],
   );
 
-  const canSubmit = useMemo(() => {
-    if (!profile?.is_active) return false;
-    const systemTeacherOrAdmin =
-      profile.system_role === 'TEACHER' ||
-      profile.system_role === 'ADMIN' ||
-      profile.system_role === 'SUPER_ADMIN';
-    return canSubmitCloudBallot({
-      systemRole: profile.system_role,
-      sessionMemberRole: myMember?.role ?? null,
-      sessionMemberActive: myMember?.is_active ?? false,
-      isClassTeacherOrOwner:
-        systemTeacherOrAdmin && (!myMember || (myMember.is_active && myMember.role === 'TEACHER')),
-    });
-  }, [myMember, profile]);
+  // PostgreSQL is the authority for scoring eligibility; do not infer it from
+  // the subset of session members returned to the current browser.
+  const canSubmit = Boolean(profile?.is_active && canSubmitQuery.data === true);
 
   const effectiveTargetGroupId = useMemo(() => {
     if (!bundle || bundle.groups.length === 0) return '';

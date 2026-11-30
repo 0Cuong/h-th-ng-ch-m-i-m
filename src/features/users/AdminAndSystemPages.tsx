@@ -113,7 +113,7 @@ export const UsersPage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Quản lý Người dùng & Phân quyền"
-        subtitle="Người dùng mới tự đăng ký mặc định mang vai trò VIEWER. Admin phân quyền TEACHER / JUDGE / GROUP_MEMBER tại đây."
+        subtitle="Người dùng mới tự đăng ký mặc định mang vai trò VIEWER. Super Admin quản lý toàn hệ thống; Admin chỉ quản lý tài khoản thuộc các lớp mình được phân công phụ trách."
       />
 
       <div className="flex flex-col sm:flex-row gap-3">
@@ -740,14 +740,20 @@ export const SystemStatusPage: React.FC = () => {
 
   const runHealthCheck = async () => {
     setChecking(true);
-    const [dbRes, stRes] = await Promise.all([
-      supabaseApi.checkHealth(),
-      supabaseApi.checkStorageHealth(),
-      refreshLocalDiagnostics(),
-    ]);
-    setHealth(dbRes);
-    setStorageHealth(stRes);
-    setChecking(false);
+    try {
+      const [dbRes, stRes] = await Promise.all([
+        supabaseApi.checkHealth(),
+        supabaseApi.checkStorageHealth(),
+      ]);
+      setHealth(dbRes);
+      setStorageHealth(stRes);
+      await refreshLocalDiagnostics();
+    } catch (err) {
+      const failure = logStructuredError('SystemStatusPage.runHealthCheck', err);
+      setHealth({ ok: false, latencyMs: 0, message: failure.userMessage });
+    } finally {
+      setChecking(false);
+    }
   };
 
   return (

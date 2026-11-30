@@ -1,7 +1,5 @@
 import React, {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -12,35 +10,9 @@ import { APP_CONFIG } from '@/app/app-config';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { logStructuredError } from '@/lib/utils/errors';
 import { supabaseApi } from '@/services/supabase-api';
-import type { Profile, SystemRole } from '@/types/domain';
+import type { Profile } from '@/types/domain';
+import { AuthContext, type AuthStatus } from './auth-context-value';
 import type { Session, User } from '@supabase/supabase-js';
-
-export type AuthStatus =
-  | 'INITIALIZING'
-  | 'UNCONFIGURED'
-  | 'UNAUTHENTICATED'
-  | 'AUTHENTICATING'
-  | 'PROFILE_LOADING'
-  | 'AUTHENTICATED'
-  | 'PROFILE_ERROR'
-  | 'DISABLED_ACCOUNT'
-  | 'SESSION_EXPIRED';
-
-interface AuthContextValue {
-  status: AuthStatus;
-  user: User | null;
-  session: Session | null;
-  profile: Profile | null;
-  authError: string | null;
-  signIn: (email: string, password: string) => Promise<void>;
-  signUp: (fullName: string, email: string, password: string) => Promise<{ needsEmailConfirm: boolean }>;
-  sendPasswordReset: (email: string) => Promise<void>;
-  signOut: () => Promise<void>;
-  refreshProfile: () => Promise<void>;
-  hasRole: (roles: SystemRole[]) => boolean;
-}
-
-const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [status, setStatus] = useState<AuthStatus>(
@@ -298,10 +270,4 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
 
-export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error('useAuth phải được gọi bên trong AuthProvider');
-  }
-  return ctx;
-}
+

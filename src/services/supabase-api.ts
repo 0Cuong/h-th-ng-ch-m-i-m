@@ -170,25 +170,14 @@ export const supabaseApi = {
     name: string;
     description: string;
     school_year: string;
-    owner_id: string;
   }): Promise<Classroom> {
     const client = requireSupabaseClient();
-    const { data, error } = await client
-      .from('classes')
-      .insert(input)
-      .select('*')
-      .single();
+    const { data, error } = await client.rpc('create_class_tx', {
+      p_name: input.name,
+      p_description: input.description,
+      p_school_year: input.school_year,
+    });
     if (error) throw logStructuredError('createClass', error);
-
-    const { error: memErr } = await client
-      .from('class_members')
-      .upsert({
-        class_id: (data as Classroom).id,
-        user_id: input.owner_id,
-        member_role: 'TEACHER',
-      });
-    if (memErr) throw logStructuredError('createClass.ownerMember', memErr);
-
     return data as Classroom;
   },
 

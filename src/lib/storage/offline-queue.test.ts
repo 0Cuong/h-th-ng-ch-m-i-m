@@ -4,7 +4,9 @@ import {
   computeBallotPayloadHash,
   createPendingSubmission,
   isItemOwnedByUser,
+  isStaleSyncingSubmission,
   isSyncableQueueItem,
+  recoverStaleSyncingSubmission,
   shouldRetainPendingItem,
   transitionSyncState,
 } from './offline-queue';
@@ -51,6 +53,12 @@ test('offline queue creates unique idempotency keys, deterministic payloadHash, 
   const syncing = transitionSyncState(item, 'SYNCING');
   assert.equal(syncing.attempts, 0);
   assert.equal(isSyncableQueueItem(syncing, 'user-a'), false);
+  assert.equal(isStaleSyncingSubmission(syncing, Date.parse(syncing.updatedAt) + 30_000), false);
+  assert.equal(isStaleSyncingSubmission(syncing, Date.parse(syncing.updatedAt) + 180_000), true);
+  const recovered = recoverStaleSyncingSubmission(syncing, Date.parse(syncing.updatedAt) + 180_000);
+  assert.equal(recovered.syncState, 'PENDING_SYNC');
+  assert.equal(recovered.idempotencyKey, syncing.idempotencyKey);
+  assert.equal(isSyncableQueueItem(recovered, 'user-a'), true);
 
   const authReq = transitionSyncState(syncing, 'AUTH_REQUIRED', 'Session expired');
   assert.equal(authReq.attempts, 0);

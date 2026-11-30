@@ -81,6 +81,46 @@ jobs:
       - name: Apply all migrations to a clean local database
         run: supabase db reset --no-seed
 
+      - name: Verify seed runs twice without duplicating records
+        shell: bash
+        run: |
+          DB_URL="$(supabase status --output env | awk -F '"' '$1 == "DB_URL=" { print $2; exit }')"
+          if [ -z "$DB_URL" ]; then
+            echo "::error::Could not resolve the local Supabase DB_URL."
+            exit 1
+          fi
+
+          psql "$DB_URL" --set ON_ERROR_STOP=1 --command "insert into auth.users (id, email) values ('99999999-9999-4999-8999-999999999991', 'seed-ci@example.test')"
+          psql "$DB_URL" --set ON_ERROR_STOP=1 --file supabase/seed.sql
+          psql "$DB_URL" --set ON_ERROR_STOP=1 --file supabase/seed.sql
+          psql "$DB_URL" --set ON_ERROR_STOP=1 <<'SQL'
+          do $
+          begin
+            if (select count(*) from public.classes where id = '11111111-1111-4111-8111-111111111217') <> 1 then
+              raise exception 'SEED FAILURE: expected exactly one demo class.';
+            end if;
+            if (select count(*) from public.groups where class_id = '11111111-1111-4111-8111-111111111217') <> 5 then
+              raise exception 'SEED FAILURE: expected exactly five demo groups.';
+            end if;
+            if (select count(*) from public.scoring_sessions where id = '22222222-2222-4222-8222-222222221217') <> 1 then
+              raise exception 'SEED FAILURE: expected exactly one demo scoring session.';
+            end if;
+            if (select count(*) from public.rubric_criteria where session_id = '22222222-2222-4222-8222-222222221217') <> 5 then
+              raise exception 'SEED FAILURE: expected exactly five rubric criteria.';
+            end if;
+            if (select count(*) from public.session_settings where session_id = '22222222-2222-4222-8222-222222221217') <> 1 then
+              raise exception 'SEED FAILURE: expected exactly one session settings row.';
+            end if;
+            if (select count(*) from public.session_members where session_id = '22222222-2222-4222-8222-222222221217') <> 1 then
+              raise exception 'SEED FAILURE: expected exactly one session member.';
+            end if;
+            if (select count(*) from public.comment_templates where session_id is null) <> 4 then
+              raise exception 'SEED FAILURE: expected exactly four shared comment templates.';
+            end if;
+            raise notice 'PASS: seed.sql can run twice without duplicate class, group, session, rubric, settings, member, or shared templates.';
+          end $;
+          SQL
+
       - name: Run adversarial RLS and integrity regression suite
         shell: bash
         run: |

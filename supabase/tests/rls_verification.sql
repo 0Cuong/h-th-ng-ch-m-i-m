@@ -92,10 +92,10 @@ begin
   end if;
 
   raise notice 'PASS 4: anon EXECUTE is revoked from SECURITY DEFINER functions and each one pins search_path.';
-end $;
+end $$;
 
 -- 4b. Function search paths are pinned and obsolete Storage RPC helper removed.
-do $
+do $$
 declare
   v_search_path text[];
 begin
@@ -112,7 +112,7 @@ begin
   end if;
 
   raise notice 'PASS 4b: Trigger helper search_path is pinned and obsolete Storage helper is removed.';
-end $;
+end $$;
 
 -- 5. Verify multi-persona DB constraints, anti-self-scoring, cross-class isolation, and state machine
 --    Note: Uses dummy auth.users inserts inside rolled-back transaction (requires postgres/service_role in SQL Editor).

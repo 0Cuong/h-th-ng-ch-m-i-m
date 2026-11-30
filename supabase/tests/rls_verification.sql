@@ -83,6 +83,8 @@ declare
   v_sess_a uuid;
   v_bad_sess uuid;
   v_visible integer;
+  v_history_count integer;
+  v_history_scores jsonb;
   v_crit_1 uuid;
   v_crit_2 uuid;
   v_ballot public.ballots;
@@ -217,6 +219,21 @@ begin
   if v_ballot.revision <> 2 or v_ballot.total_score <> 100 then
     raise exception 'INTEGRITY FAILURE: second ballot revision was not stored correctly.';
   end if;
+
+  perform set_config('role', 'postgres', true);
+  select count(*) into v_history_count
+  from public.ballot_revision_history
+  where ballot_id = v_ballot.id and revision = 1;
+  select scores into v_history_scores
+  from public.ballot_revision_history
+  where ballot_id = v_ballot.id and revision = 1;
+  if v_history_count <> 1
+     or (v_history_scores ->> v_crit_1::text)::numeric <> 50.5
+     or (v_history_scores ->> v_crit_2::text)::numeric <> 32
+  then
+    raise exception 'INTEGRITY FAILURE: previous ballot revision scores were not preserved.';
+  end if;
+  perform set_config('role', 'authenticated', true);
 
   v_ballot := public.submit_ballot_tx(
     v_sess_a,

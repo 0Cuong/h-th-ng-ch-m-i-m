@@ -117,9 +117,21 @@ begin
     (v_group_a1, v_class_a, 'G1', 'Group A1', 1),
     (v_group_a2, v_class_a, 'G2', 'Group A2', 2);
 
-  -- Switch JWT context to Teacher A and atomically create a session
+  -- Switch JWT context to Teacher A and verify atomic class creation.
   perform set_config('request.jwt.claim.sub', v_teacher_a::text, true);
   perform set_config('role', 'authenticated', true);
+
+  v_bad_sess := (public.create_class_tx(
+    'Atomic class test',
+    'Class creation must include owner membership',
+    '2026-2027'
+  )).id;
+  if not exists (
+    select 1 from public.class_members cm
+    where cm.class_id = v_bad_sess and cm.user_id = v_teacher_a and cm.member_role = 'TEACHER'
+  ) then
+    raise exception 'INTEGRITY FAILURE: create_class_tx did not create owner membership.';
+  end if;
 
   v_sess_a := (public.create_session_tx(
     v_class_a,

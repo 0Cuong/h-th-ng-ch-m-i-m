@@ -44,15 +44,11 @@ jobs:
 
       - name: Verify Cloudflare Pages static build (base "/")
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
           VITE_BASE_PATH: /
         run: npm run build
 
       - name: Build GitHub Pages static bundle (base "/h-th-ng-ch-m-i-m/")
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
           VITE_BASE_PATH: /h-th-ng-ch-m-i-m/
         run: npm run build
 

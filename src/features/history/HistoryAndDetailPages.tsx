@@ -10,7 +10,7 @@ import {
 import { useActiveScoringData } from '@/hooks/useActiveScoringData';
 import { classifyError } from '@/lib/utils/errors';
 import { supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 
 export const BallotHistoryPage: React.FC = () => {
   const data = useActiveScoringData();

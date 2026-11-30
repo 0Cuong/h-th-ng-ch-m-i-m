@@ -21,6 +21,10 @@ test('sanitizeCsvCell prevents CSV formula injection and escapes quotes', () => 
   assert.equal(sanitizeCsvCell('+1+1'), `"'+1+1"`);
   assert.equal(sanitizeCsvCell('-2+3'), `"'-2+3"`);
   assert.equal(sanitizeCsvCell('@SUM(A1)'), `"'@SUM(A1)"`);
+  assert.equal(sanitizeCsvCell('  =1+1'), `"'  =1+1"`);
+  assert.equal(sanitizeCsvCell('\\t+SUM(A1)'), `"'\\t+SUM(A1)"`);
+  assert.equal(sanitizeCsvCell('\\uFEFF@SUM(A1)'), `"'\\uFEFF@SUM(A1)"`);
+  assert.equal(sanitizeCsvCell(-2), '-2');
   assert.equal(sanitizeCsvCell('Lớp 12A17'), `"Lớp 12A17"`);
 });
 

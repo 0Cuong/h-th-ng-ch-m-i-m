@@ -275,7 +275,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
       return roles.includes(profile.system_role);
     },
-    [profile, session?.user?.id, status],
+    [profile, session, status],
   );
 
   const value = useMemo<AuthContextValue>(

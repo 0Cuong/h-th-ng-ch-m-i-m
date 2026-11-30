@@ -15,7 +15,7 @@ import {
   LEGACY_DEMO_WORKS,
   SANDBOX_SESSION_ID,
 } from '@/constants/legacy-seed';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { useSystemReducedMotion } from '@/lib/gsap/motion';
 import {
   enqueueAndClearDraftTx,

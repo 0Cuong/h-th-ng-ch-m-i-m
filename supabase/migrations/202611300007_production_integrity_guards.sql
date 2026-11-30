@@ -274,6 +274,93 @@ create trigger trg_guard_group_class_reassignment
 -- ============================================================================
 -- 5. CLASS-MANAGER-SCOPED PROFILE VISIBILITY AND ADMIN UPDATES
 -- ============================================================================
+-- Validate group/session scope on every write path, including legacy import and direct table writes.
+create or replace function public.guard_ballot_group_scope()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_session_class_id uuid;
+  v_group_class_id uuid;
+begin
+  select class_id into v_session_class_id
+  from public.scoring_sessions
+  where id = new.session_id;
+
+  if not found then
+    raise exception 'VALIDATION_ERROR: Phiên chấm của phiếu không tồn tại.';
+  end if;
+
+  select class_id into v_group_class_id
+  from public.groups
+  where id = new.target_group_id
+  for share;
+
+  if not found or v_group_class_id is distinct from v_session_class_id then
+    raise exception 'VALIDATION_ERROR: Nhóm mục tiêu không thuộc lớp của phiên chấm.';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_ballot_group_scope_insert on public.ballots;
+create trigger trg_guard_ballot_group_scope_insert
+  before insert on public.ballots
+  for each row execute function public.guard_ballot_group_scope();
+
+drop trigger if exists trg_guard_ballot_group_scope_update on public.ballots;
+create trigger trg_guard_ballot_group_scope_update
+  before update of session_id, target_group_id on public.ballots
+  for each row execute function public.guard_ballot_group_scope();
+
+create or replace function public.guard_session_member_group_scope()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_session_class_id uuid;
+  v_group_class_id uuid;
+begin
+  if new.group_id is null then
+    return new;
+  end if;
+
+  select class_id into v_session_class_id
+  from public.scoring_sessions
+  where id = new.session_id;
+
+  if not found then
+    raise exception 'VALIDATION_ERROR: Phiên chấm của thành viên không tồn tại.';
+  end if;
+
+  select class_id into v_group_class_id
+  from public.groups
+  where id = new.group_id
+  for share;
+
+  if not found or v_group_class_id is distinct from v_session_class_id then
+    raise exception 'VALIDATION_ERROR: Nhóm của thành viên không thuộc lớp của phiên chấm.';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_session_member_group_scope_insert on public.session_members;
+create trigger trg_guard_session_member_group_scope_insert
+  before insert on public.session_members
+  for each row execute function public.guard_session_member_group_scope();
+
+drop trigger if exists trg_guard_session_member_group_scope_update on public.session_members;
+create trigger trg_guard_session_member_group_scope_update
+  before update of session_id, group_id on public.session_members
+  for each row execute function public.guard_session_member_group_scope();
+
 create or replace function public.can_access_profile(p_target_user_id uuid)
 returns boolean
 language sql

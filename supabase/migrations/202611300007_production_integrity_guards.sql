@@ -26,8 +26,34 @@ create table if not exists public.ballot_idempotency_keys (
 create index if not exists idx_ballot_idempotency_ballot
   on public.ballot_idempotency_keys(ballot_id);
 
+-- Preserve the exact prior scores and note whenever an editable ballot advances
+-- to a new revision. The ballots row remains the current view only.
+create table if not exists public.ballot_revision_history (
+  id bigint generated always as identity primary key,
+  ballot_id uuid not null references public.ballots(id) on delete cascade,
+  revision integer not null,
+  evaluator_id uuid references public.profiles(id) on delete set null,
+  evaluator_role public.session_member_role not null,
+  session_id uuid not null references public.scoring_sessions(id) on delete cascade,
+  target_group_id uuid not null references public.groups(id) on delete cascade,
+  total_score numeric(7,2) not null,
+  note text not null default '',
+  scores jsonb not null default '{}'::jsonb,
+  idempotency_key text,
+  payload_hash text,
+  submitted_at timestamptz,
+  superseded_at timestamptz not null default now(),
+  superseded_by uuid references public.profiles(id) on delete set null,
+  unique (ballot_id, revision)
+);
+
+create index if not exists idx_ballot_revision_history_session
+  on public.ballot_revision_history(session_id, target_group_id, ballot_id);
+
 alter table public.ballot_idempotency_keys enable row level security;
+alter table public.ballot_revision_history enable row level security;
 revoke all on table public.ballot_idempotency_keys from public, anon, authenticated;
+revoke all on table public.ballot_revision_history from public, anon, authenticated;
 
 -- Backfill current keys. Older rows with a NULL payload_hash are deliberately
 -- retained as unknown-payload keys; retries using them will conflict safely
@@ -180,6 +206,8 @@ as $$
 declare
   v_criteria_count integer;
   v_rubric_total numeric(8,2);
+  v_previous_scores jsonb;
+  v_revision_history_id bigint;
 begin
   if auth.uid() is not null
      and current_setting('app.allow_session_status_change', true) is distinct from 'true'
@@ -355,7 +383,7 @@ language plpgsql
 stable
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 begin
   if auth.uid() is null or not public.is_active_user() then
     raise exception 'AUTH_ERROR: Yêu cầu tài khoản đang hoạt động.';
@@ -391,7 +419,7 @@ begin
     )
   limit 1;
 end;
-$;
+$$;
 
 -- ============================================================================
 -- 6. REPLACE SUBMIT RPC WITH HISTORICAL IDEMPOTENCY + ADVISORY KEY LOCK
@@ -599,6 +627,15 @@ begin
     v_total := v_total + v_score;
   end loop;
 
+  -- Serialize concurrent writes for the same evaluator/session/target even if
+  -- separate devices generated different idempotency keys.
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(
+      p_session_id::text || ':' || v_uid::text || ':' || p_target_group_id::text,
+      1
+    )
+  );
+
   select * into v_existing
   from public.ballots
   where session_id = p_session_id
@@ -612,6 +649,23 @@ begin
     if not coalesce(v_settings.allow_ballot_editing, false) then
       raise exception 'CONFLICT: Bạn đã gửi phiếu chấm cho nhóm này và phiên không cho phép sửa lại.';
     end if;
+
+    select coalesce(jsonb_object_agg(criterion_id::text, score), '{}'::jsonb)
+    into v_previous_scores
+    from public.ballot_scores
+    where ballot_id = v_existing.id;
+
+    insert into public.ballot_revision_history (
+      ballot_id, revision, evaluator_id, evaluator_role, session_id, target_group_id,
+      total_score, note, scores, idempotency_key, payload_hash, submitted_at, superseded_by
+    )
+    values (
+      v_existing.id, v_existing.revision, v_existing.evaluator_id, v_existing.evaluator_role,
+      v_existing.session_id, v_existing.target_group_id, v_existing.total_score,
+      coalesce(v_existing.note, ''), coalesce(v_previous_scores, '{}'::jsonb),
+      v_existing.idempotency_key, v_existing.payload_hash, v_existing.submitted_at, v_uid
+    )
+    returning id into v_revision_history_id;
 
     update public.ballots
     set
@@ -665,7 +719,9 @@ begin
       'total_score', v_total,
       'revision', v_ballot.revision,
       'evaluator_role', v_eval_role,
-      'payload_hash', v_payload_hash
+      'payload_hash', v_payload_hash,
+      'superseded_revision', case when v_revision_history_id is null then null else v_ballot.revision - 1 end,
+      'revision_history_id', v_revision_history_id
     )
   );
 

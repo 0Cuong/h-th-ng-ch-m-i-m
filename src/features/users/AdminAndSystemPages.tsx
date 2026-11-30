@@ -23,12 +23,12 @@ import {
   PageHeader,
   SkeletonBlock,
 } from '@/components/ui/Primitives';
-import { useAuth } from '@/features/authentication/auth-context';
+import { useAuth } from '@/features/authentication/use-auth';
 import { getCapabilityMatrixRows } from '@/lib/auth/capabilities';
 import { probeIndexedDB } from '@/lib/storage/indexeddb';
 import { logStructuredError } from '@/lib/utils/errors';
 import { ROLE_LABELS, supabaseApi } from '@/services/supabase-api';
-import { useApp } from '@/stores/app-context';
+import { useApp } from '@/stores/use-app';
 import type { AttachmentRecord, Profile, SyncState, SystemRole, ThemeMode } from '@/types/domain';
 
 const ALL_ROLES: SystemRole[] = [

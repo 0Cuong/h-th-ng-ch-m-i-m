@@ -335,46 +335,11 @@ create policy profiles_update_self_or_super on public.profiles
     or public.can_manage_profile(id)
   );
 
--- Remove the unrestricted email lookup. A manager must identify the class
--- whose membership they are managing; this prevents global profile enumeration.
+-- This exact-email lookup was unused by the frontend and could be abused
+-- as a profile-existence oracle. Remove both historical signatures; implement
+-- a purpose-built invitation flow if class membership lookup is needed later.
 drop function if exists public.find_active_profile_by_email(text);
-create or replace function public.find_active_profile_by_email(
-  p_class_id uuid,
-  p_email text
-)
-returns table (
-  id uuid,
-  full_name text,
-  email text,
-  system_role public.system_role,
-  is_active boolean
-)
-language plpgsql
-stable
-security definer
-set search_path = public, pg_temp
-as $$
-begin
-  if auth.uid() is null or not public.is_active_user() then
-    raise exception 'AUTH_ERROR: Yêu cầu tài khoản đang hoạt động.';
-  end if;
-
-  if not public.can_manage_class(p_class_id) then
-    raise exception 'PERMISSION_ERROR: Không có quyền quản lý thành viên của lớp này.';
-  end if;
-
-  if nullif(trim(coalesce(p_email, '')), '') is null then
-    raise exception 'VALIDATION_ERROR: Email tra cứu không được để trống.';
-  end if;
-
-  return query
-  select p.id, p.full_name, p.email, p.system_role, p.is_active
-  from public.profiles p
-  where lower(p.email) = lower(trim(p_email))
-    and p.is_active = true
-  limit 1;
-end;
-$$;
+drop function if exists public.find_active_profile_by_email(uuid, text);
 
 -- ============================================================================
 -- 6. REPLACE SUBMIT RPC WITH HISTORICAL IDEMPOTENCY + ADVISORY KEY LOCK
@@ -787,9 +752,6 @@ revoke all on function public.can_manage_profile(uuid) from public, anon;
 grant execute on function public.can_manage_profile(uuid) to authenticated;
 -- can_access_profile retains the grant assigned in migration 0006.
 grant execute on function public.can_access_profile(uuid) to authenticated;
-
-revoke all on function public.find_active_profile_by_email(uuid, text) from public, anon;
-grant execute on function public.find_active_profile_by_email(uuid, text) to authenticated;
 
 revoke all on function public.submit_ballot_tx(uuid, uuid, jsonb, text, text) from public, anon;
 grant execute on function public.submit_ballot_tx(uuid, uuid, jsonb, text, text) to authenticated;

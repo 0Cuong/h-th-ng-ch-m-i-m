@@ -57,6 +57,9 @@ end $$;
 do $$
 begin
   if has_function_privilege('anon', 'public.submit_ballot_tx(uuid, uuid, jsonb, text, text)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.submit_ballot_tx(uuid, uuid, jsonb, text, text, uuid)', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.submit_ballot_tx(uuid, uuid, jsonb, text, text)', 'EXECUTE')
+     or not has_function_privilege('authenticated', 'public.submit_ballot_tx(uuid, uuid, jsonb, text, text, uuid)', 'EXECUTE')
      or has_function_privilege('anon', 'public.transition_session_status(uuid, public.session_status, text)', 'EXECUTE')
      or has_function_privilege('anon', 'public.import_legacy_ballots_tx(uuid, jsonb, jsonb, boolean)', 'EXECUTE')
      or has_function_privilege('anon', 'public.prevent_profile_privilege_escalation()', 'EXECUTE')
@@ -224,12 +227,31 @@ begin
     (v_sess_a, v_judge_g1, 'JUDGE', v_group_a1, true),
     (v_sess_a, v_member_g1, 'GROUP_MEMBER', v_group_a2, true);
 
-  -- Test A: Self-scoring by JUDGE_G1 on G1 must fail
+  -- Test A0: a queue item owned by Teacher A must not be submitted after the
+  -- browser has switched to Judge G1, even if the current caller is otherwise valid.
   perform set_config('request.jwt.claim.sub', v_judge_g1::text, true);
   perform set_config('role', 'authenticated', true);
   v_blocked := false;
   begin
-    perform public.submit_ballot_tx(v_sess_a, v_group_a1, jsonb_build_object(v_crit_1::text, 50, v_crit_2::text, 30), '', 'idem-self');
+    perform public.submit_ballot_tx(
+      v_sess_a,
+      v_group_a2,
+      jsonb_build_object(v_crit_1::text, 50, v_crit_2::text, 30),
+      '',
+      'idem-wrong-owner',
+      v_teacher_a
+    );
+  exception when others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'SECURITY FAILURE: ballot queue accepted a mismatched expected evaluator!';
+  end if;
+
+  -- Test A: Self-scoring by JUDGE_G1 on G1 must fail
+  v_blocked := false;
+  begin
+    perform public.submit_ballot_tx(v_sess_a, v_group_a1, jsonb_build_object(v_crit_1::text, 50, v_crit_2::text, 30), '', 'idem-self', v_judge_g1);
   exception when others then
     v_blocked := true;
   end;
@@ -238,7 +260,7 @@ begin
   end if;
 
   -- Test B: Valid peer scoring by JUDGE_G1 on G2 succeeds & ignores forged total
-  v_ballot := public.submit_ballot_tx(v_sess_a, v_group_a2, jsonb_build_object(v_crit_1::text, 50.5, v_crit_2::text, 32), 'Good', 'idem-valid-1');
+  v_ballot := public.submit_ballot_tx(v_sess_a, v_group_a2, jsonb_build_object(v_crit_1::text, 50.5, v_crit_2::text, 32), 'Good', 'idem-valid-1', v_judge_g1);
   if v_ballot.total_score <> 82.5 then
     raise exception 'INTEGRITY FAILURE: Server computed wrong total_score %', v_ballot.total_score;
   end if;
@@ -246,7 +268,7 @@ begin
   -- Test C: Reusing same idempotency_key with DIFFERENT payload must raise CONFLICT.
   v_blocked := false;
   begin
-    perform public.submit_ballot_tx(v_sess_a, v_group_a2, jsonb_build_object(v_crit_1::text, 60, v_crit_2::text, 40), 'Tampered', 'idem-valid-1');
+    perform public.submit_ballot_tx(v_sess_a, v_group_a2, jsonb_build_object(v_crit_1::text, 60, v_crit_2::text, 40), 'Tampered', 'idem-valid-1', v_judge_g1);
   exception when others then
     v_blocked := true;
   end;
@@ -260,7 +282,8 @@ begin
     v_group_a2,
     jsonb_build_object(v_crit_1::text, 60, v_crit_2::text, 40),
     'Edited revision',
-    'idem-valid-2'
+    'idem-valid-2',
+    v_judge_g1
   );
   if v_ballot.revision <> 2 or v_ballot.total_score <> 100 then
     raise exception 'INTEGRITY FAILURE: second ballot revision was not stored correctly.';
@@ -286,7 +309,8 @@ begin
     v_group_a2,
     jsonb_build_object(v_crit_1::text, 50.5, v_crit_2::text, 32),
     'Good',
-    'idem-valid-1'
+    'idem-valid-1',
+    v_judge_g1
   );
   if v_ballot.revision <> 2 or v_ballot.total_score <> 100 then
     raise exception 'INTEGRITY FAILURE: replaying an older key reverted or duplicated the latest ballot.';
@@ -296,7 +320,7 @@ begin
   perform set_config('request.jwt.claim.sub', v_member_g1::text, true);
   v_blocked := false;
   begin
-    perform public.submit_ballot_tx(v_sess_a, v_group_a1, jsonb_build_object(v_crit_1::text, 50, v_crit_2::text, 30), '', 'idem-gm');
+    perform public.submit_ballot_tx(v_sess_a, v_group_a1, jsonb_build_object(v_crit_1::text, 50, v_crit_2::text, 30), '', 'idem-gm', v_member_g1);
   exception when others then
     v_blocked := true;
   end;

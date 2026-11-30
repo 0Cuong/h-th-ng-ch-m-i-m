@@ -1,7 +1,5 @@
 import React, {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -51,60 +49,7 @@ import type {
   RubricCriterion,
   ThemeMode,
 } from '@/types/domain';
-
-export interface ToastMessage {
-  id: string;
-  type: 'success' | 'error' | 'info' | 'warning';
-  message: string;
-}
-
-interface AppContextValue {
-  isOnline: boolean;
-  theme: ThemeMode;
-  setTheme: (next: ThemeMode) => void;
-  reducedMotionPref: boolean;
-  effectiveReducedMotion: boolean;
-  setReducedMotionPref: (next: boolean) => void;
-  realtimeState: RealtimeConnectionState;
-  setRealtimeState: (state: RealtimeConnectionState) => void;
-  lastSyncedAt: string | null;
-  markSyncedNow: () => void;
-  toasts: ToastMessage[];
-  pushToast: (type: ToastMessage['type'], message: string) => void;
-  dismissToast: (id: string) => void;
-  // Offline queue (strictly scoped to signed-in ownerUserId)
-  pendingSubmissions: PendingSubmission[];
-  allStoredQueueCount: number;
-  enqueueOfflineBallot: (params: {
-    sessionId: string;
-    targetGroupId: string;
-    targetGroupName: string;
-    scores: Record<string, number>;
-    note: string;
-    idempotencyKey?: string;
-    draftKey?: string;
-  }) => Promise<PendingSubmission>;
-  syncPendingQueue: (force?: boolean) => Promise<{ synced: number; failed: number }>;
-  removePendingItem: (id: string) => Promise<void>;
-  // Local Sandbox state (explicitly labeled as local IndexedDB practice mode)
-  sandbox: SandboxStateRecord;
-  sandboxReady: boolean;
-  submitSandboxBallot: (params: {
-    evaluatorCode: string;
-    targetGroupId: string;
-    scores: Record<string, number>;
-    note: string;
-    workTitle?: string;
-  }) => Promise<BallotRecord>;
-  deleteSandboxBallot: (ballotId: string) => Promise<void>;
-  toggleSandboxTeacherWeight: (enabled: boolean) => Promise<void>;
-  updateSandboxGroupWork: (groupId: string, projectTitle: string) => Promise<void>;
-  updateSandboxGroups: (groups: GroupEntity[]) => Promise<void>;
-  updateSandboxCriteria: (criteria: RubricCriterion[]) => Promise<void>;
-  updateSandboxTemplates: (templates: CommentTemplate[]) => Promise<void>;
-  loadSandboxDemoData: () => Promise<void>;
-  clearSandboxData: () => Promise<void>;
-}
+import { AppContext, type AppContextValue, type ToastMessage } from './app-context-value';
 
 const DEFAULT_SANDBOX: SandboxStateRecord = {
   id: 'default',
@@ -115,8 +60,6 @@ const DEFAULT_SANDBOX: SandboxStateRecord = {
   templates: DEFAULT_COMMENT_TEMPLATES,
   updatedAt: new Date().toISOString(),
 };
-
-const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { profile, status: authStatus } = useAuth();
@@ -660,8 +603,4 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
 
-export function useApp(): AppContextValue {
-  const ctx = useContext(AppContext);
-  if (!ctx) throw new Error('useApp phải được gọi bên trong AppProvider');
-  return ctx;
-}
+

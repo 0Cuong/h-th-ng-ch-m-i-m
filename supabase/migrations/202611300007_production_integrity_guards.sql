@@ -1040,4 +1040,22 @@ $$;
 revoke all on function public.create_class_tx(text, text, text) from public, anon;
 grant execute on function public.create_class_tx(text, text, text) to authenticated;
 
+-- ============================================================================
+-- 10. FIX MUTABLE SEARCH PATH WARNINGS ON LEGACY TRIGGER / STORAGE HELPERS
+-- ============================================================================
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = pg_catalog
+as $
+begin
+  new.updated_at := pg_catalog.now();
+  return new;
+end;
+$;
+
+-- All Storage policies that used this permissive parser were replaced above
+-- with safe_uuid(). Remove the obsolete helper to prevent direct RPC exposure.
+drop function if exists public.is_safe_uuid(text);
+
 commit;
